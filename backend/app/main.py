@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from app import analytics, automation, importer
+from app import analytics, automation, importer, insights
 from app.config import Settings, load_settings
 from app.db import Database
 from app.schemas import PriceObservationCreate
@@ -178,6 +178,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if region_id is not None and db.get_region(region_id) is None:
             raise HTTPException(status_code=404, detail="Регион не найден")
         return analytics.analytics_dynamics(db, region_id=region_id, days=days)
+
+    @app.get("/api/insights", tags=["analytics"], summary="Выводы «Что это значит» (правила + опционально ИИ, с кэшем)")
+    def insights_endpoint(
+        region_id: int | None = Query(default=None, ge=1),
+        refresh: bool = Query(default=False),
+        x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+        db: Database = Depends(get_db),
+        settings: Settings = Depends(get_settings),
+    ) -> dict:
+        if region_id is not None and db.get_region(region_id) is None:
+            raise HTTPException(status_code=404, detail="Регион не найден")
+        is_admin = bool(
+            x_admin_token
+            and settings.admin_token
+            and secrets.compare_digest(x_admin_token, settings.admin_token)
+        )
+        # если подключён платный ИИ-провайдер, принудительную перегенерацию разрешаем только админу
+        if refresh and insights.ai_provider_configured(settings) and not is_admin:
+            refresh = False
+        return insights.get_insights(db, settings, region_id=region_id, refresh=refresh)
 
     # ------------------------------------------------------------------ #
     # Наблюдения цен (краудсорсинг)

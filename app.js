@@ -1392,14 +1392,16 @@
       const dynamicsQuery = selectedRegion
         ? '?region_id=' + selectedRegion.id + '&days=90'
         : '?days=90';
-      const [data, dynamics] = await Promise.all([
+      const [data, dynamics, insightsData] = await Promise.all([
         apiJson('/api/analytics/summary' + regionQuery),
         apiJson('/api/analytics/dynamics' + dynamicsQuery).catch(() => null),
+        apiJson('/api/insights' + regionQuery).catch(() => null),
       ]);
       $('analytics-region-label').textContent = data.region
         ? 'Регион: ' + data.region.name + (selectedCity ? ' · город: ' + selectedCity.name : '')
         : 'Россия — федеральные ориентировочные цены. Выберите регион в шапке, чтобы увидеть цены и отклонения по региону.';
       renderAnalyticsSummary(data);
+      renderInsights(insightsData);
       renderDynamics(dynamics);
       populateAnalyticsGroupSelect(data);
       await loadGroupAnalytics();
@@ -1460,7 +1462,7 @@
           ? 'В регионе пока нет одобренных цен для сравнения. Внесите цену на товар в каталоге — после проверки она появится здесь.'
           : 'Выберите регион в шапке сайта, чтобы сравнить его цены с федеральными. Сейчас показаны федеральные ориентиры.') + '</div>';
 
-    let html = '<div class="an-card card"><div class="stats-grid-inline">' + statsHtml + '</div></div>';
+    let html = '<div id="analytics-insights"></div><div class="an-card card"><div class="stats-grid-inline">' + statsHtml + '</div></div>';
     html += '<div class="an-card card">' +
       '<h3 class="an-title">📊 Разброс цен по категориям</h3>' +
       '<p class="hint an-hint">Средний разброс — насколько в среднем различаются цены между марками внутри групп категории. «Изменение к базе» считается по товарам, для которых есть одобренные цены региона.</p>' +
@@ -1493,6 +1495,48 @@
   function formatShortDate(iso) {
     const parts = String(iso || '').split('-');
     return parts.length === 3 ? parts[2] + '.' + parts[1] : String(iso || '');
+  }
+
+  function formatDateTimeShort(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+
+  const INSIGHT_ICONS = { positive: '✅', warning: '⚠️', info: 'ℹ️', opportunity: '💡' };
+  const INSIGHT_KINDS = ['positive', 'warning', 'info', 'opportunity'];
+
+  function renderInsights(data) {
+    const container = $('analytics-insights');
+    if (!container) return;
+    if (!data || !Array.isArray(data.insights) || !data.insights.length) {
+      container.innerHTML = '';
+      return;
+    }
+    const sourceMap = { yandexgpt: 'ИИ: YandexGPT', gigachat: 'ИИ: GigaChat', mock: 'ИИ: демо-режим', rules: 'Правила' };
+    const sourceLabel = sourceMap[data.source] || data.source || 'Правила';
+    const isAi = data.source && data.source !== 'rules';
+    const items = data.insights.map((item) => {
+      const kind = INSIGHT_KINDS.includes(item.kind) ? item.kind : 'info';
+      return '<li class="insight-item insight-' + kind + '">' +
+        '<div class="insight-icon" aria-hidden="true">' + INSIGHT_ICONS[kind] + '</div>' +
+        '<div class="insight-body">' +
+        '<div class="insight-title">' + escapeHtml(item.title) + '</div>' +
+        '<div class="insight-text">' + escapeHtml(item.text) + '</div>' +
+        '</div></li>';
+    }).join('');
+    const note = isAi
+      ? 'Сформулировано ИИ по готовым цифрам бэкенда — числа не изменяются. '
+      : 'Автоматические выводы по цифрам выше — работают без ИИ и без оплаты. ';
+    container.innerHTML = '<div class="an-card card insights-card">' +
+      '<div class="an-card-head">' +
+      '<h3 class="an-title">💡 Что это значит</h3>' +
+      '<span class="insight-source" title="Источник выводов">' + escapeHtml(sourceLabel) + '</span>' +
+      '</div>' +
+      '<p class="hint an-hint">' + note + 'Обновлено: ' + escapeHtml(formatDateTimeShort(data.generated_at)) + (data.cached ? ' (из кэша)' : '') + '</p>' +
+      '<ul class="insight-list">' + items + '</ul>' +
+      '</div>';
   }
 
   function renderDynamics(dynamics) {

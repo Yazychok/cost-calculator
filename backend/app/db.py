@@ -77,6 +77,17 @@ CREATE TABLE IF NOT EXISTS price_snapshots (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_unique
     ON price_snapshots(snapshot_date, IFNULL(region_id, 0), item_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_region_date ON price_snapshots(region_id, snapshot_date);
+
+-- Кэш выводов «Что это значит» (правила или ИИ), по региону (0 — федеральные)
+CREATE TABLE IF NOT EXISTS ai_insights (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'summary',
+    region_id INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    generated_at TEXT NOT NULL,
+    UNIQUE(scope, region_id)
+);
 """
 
 _OBSERVATION_SELECT = """
@@ -500,6 +511,35 @@ class Database:
                 (limit,),
             ).fetchall()
             return self._dicts(rows)
+
+    # ------------------------------------------------------------------ #
+    # Кэш выводов (ИИ / правила)
+    # ------------------------------------------------------------------ #
+
+    def get_insight_cache(self, scope: str, region_key: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT scope, region_id, source, payload_json, generated_at "
+                "FROM ai_insights WHERE scope = ? AND region_id = ?",
+                (scope, region_key),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_insight_cache(
+        self, scope: str, region_key: int, source: str, payload_json: str, generated_at: str
+    ) -> None:
+        with self._connect(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_insights (scope, region_id, source, payload_json, generated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(scope, region_id) DO UPDATE SET
+                    source = excluded.source,
+                    payload_json = excluded.payload_json,
+                    generated_at = excluded.generated_at
+                """,
+                (scope, region_key, source, payload_json, generated_at),
+            )
 
     # ------------------------------------------------------------------ #
     # Сводка

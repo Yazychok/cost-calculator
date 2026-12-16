@@ -8,6 +8,13 @@ from zoneinfo import ZoneInfo
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BACKEND_DIR.parent
 
+try:  # backend/.env подхватывается автоматически, если файл существует
+    from dotenv import load_dotenv
+
+    load_dotenv(BACKEND_DIR / ".env")
+except ImportError:  # pragma: no cover
+    pass
+
 
 def _env_flag(name: str, default: bool) -> bool:
     return os.getenv(name, "1" if default else "0").strip().lower() in ("1", "true", "yes")
@@ -30,6 +37,17 @@ class Settings:
     automation_poll_seconds: int = 3600
     backup_dir: str = str(BACKEND_DIR / "backups")
     backup_keep: int = 7
+    # ИИ-слой: none | mock | yandex | gigachat
+    ai_provider: str = "none"
+    ai_cache_ttl_hours: int = 24
+    ai_timeout_seconds: float = 30.0
+    yandex_api_key: str | None = None
+    yandex_folder_id: str | None = None
+    yandex_model: str = "yandexgpt-lite/latest"
+    gigachat_auth_key: str | None = None
+    gigachat_model: str = "GigaChat"
+    gigachat_scope: str = "GIGACHAT_API_PERS"
+    gigachat_verify_tls: bool = True
 
 
 def load_settings() -> Settings:
@@ -68,4 +86,14 @@ def load_settings() -> Settings:
         automation_poll_seconds=max(10, int(os.getenv("AUTOMATION_POLL_SECONDS", "3600"))),
         backup_dir=os.getenv("BACKUP_DIR", str(BACKEND_DIR / "backups")),
         backup_keep=max(1, int(os.getenv("BACKUP_KEEP", "7"))),
+        ai_provider=(os.getenv("AI_PROVIDER", "none").strip().lower() or "none"),
+        ai_cache_ttl_hours=max(1, int(os.getenv("AI_CACHE_TTL_HOURS", "24"))),
+        ai_timeout_seconds=max(5.0, float(os.getenv("AI_TIMEOUT_SECONDS", "30"))),
+        yandex_api_key=os.getenv("YANDEX_API_KEY", "").strip() or None,
+        yandex_folder_id=os.getenv("YANDEX_FOLDER_ID", "").strip() or None,
+        yandex_model=os.getenv("YANDEX_MODEL", "yandexgpt-lite/latest").strip() or "yandexgpt-lite/latest",
+        gigachat_auth_key=(os.getenv("GIGACHAT_AUTHORIZATION_KEY", "").strip() or None),
+        gigachat_model=os.getenv("GIGACHAT_MODEL", "GigaChat").strip() or "GigaChat",
+        gigachat_scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip() or "GIGACHAT_API_PERS",
+        gigachat_verify_tls=_env_flag("GIGACHAT_VERIFY_TLS", True),
     )
