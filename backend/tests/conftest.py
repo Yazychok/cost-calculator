@@ -26,6 +26,12 @@ def make_settings(db_path: str, **overrides) -> Settings:
         frontend_dir=None,
         auto_approve=False,
         cors_origins=("*",),
+        docs_enabled=True,
+        # в обычных API-тестах автоматизация и авто-модерация выключены,
+        # чтобы поведение «всё в pending» было предсказуемым; включаются точечно
+        auto_moderate=False,
+        automation_enabled=False,
+        backup_dir=str(Path(db_path).parent / "backups"),
     )
     values.update(overrides)
     return Settings(**values)

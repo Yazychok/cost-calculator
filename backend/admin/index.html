@@ -127,7 +127,25 @@
     .loading { opacity: 0.6; pointer-events: none; }
     footer { margin-top: 24px; text-align: center; font-size: 12px; color: var(--muted); }
     a { color: var(--accent-dark); }
+    .tools-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; align-items: start; }
+    .tool-card { padding: 16px 18px; }
+    .tool-card h2 { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
+    .tool-card h3 { font-size: 14px; font-weight: 700; margin: 0 0 4px; }
+    .tool-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .tool-block .btn { margin-top: 8px; }
+    .import-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .import-controls .field:first-child { grid-column: 1 / -1; }
+    .import-controls select { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fffdfb; font-size: 15px; outline: none; }
+    .import-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .import-result { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #fbf6f1; border: 1px solid var(--line); font-size: 13px; line-height: 1.5; }
+    .import-result ul { margin: 6px 0 0; padding-left: 18px; }
+    .import-result li { margin-bottom: 3px; }
+    .import-ok { color: var(--green); font-weight: 700; }
+    .import-err { color: var(--red); font-weight: 600; }
+    .obs-modnote { color: var(--amber); }
+    @media (max-width: 820px) { .tools-grid { grid-template-columns: 1fr; } }
     @media (max-width: 560px) {
+      .import-controls { grid-template-columns: 1fr; }
       .head-actions { margin-left: 0; width: 100%; }
       .toolbar-right { margin-left: 0; width: 100%; }
     }
@@ -180,6 +198,48 @@
         </div>
       </div>
 
+      <div class="tools-grid">
+        <section class="card tool-card">
+          <h2>⚙️ Автоматизация</h2>
+          <p class="hint">Снимки цен и резервные копии базы создаются автоматически раз в день. Здесь их можно сделать вручную.</p>
+          <div class="tool-block">
+            <h3>📸 Снимки цен</h3>
+            <p id="snapshots-info" class="hint">Загружаем…</p>
+            <button id="btn-snapshot" class="btn btn-ghost" type="button">Сделать снимок цен сейчас</button>
+          </div>
+          <div class="tool-block">
+            <h3>💾 Резервные копии базы</h3>
+            <p id="backups-info" class="hint">Загружаем…</p>
+            <button id="btn-backup" class="btn btn-ghost" type="button">Создать резервную копию</button>
+          </div>
+        </section>
+
+        <section class="card tool-card">
+          <h2>📥 Импорт прайса (CSV / Excel)</h2>
+          <p class="hint">Столбцы: <code>external_id</code> (или <code>item_id</code>), <code>price</code>; необязательно <code>region_id</code>, <code>city_id</code>, <code>store</code>, <code>observed_at</code>, <code>note</code>. Цены из импорта сразу одобряются и попадают в каталог.</p>
+          <div class="import-controls">
+            <label class="field">
+              <span>Файл .csv или .xlsx</span>
+              <input id="import-file" type="file" accept=".csv,.xlsx,.txt">
+            </label>
+            <label class="field">
+              <span>Регион (если не указан в файле)</span>
+              <select id="import-region"><option value="">— из файла / не выбран —</option></select>
+            </label>
+            <label class="field">
+              <span>Магазин по умолчанию</span>
+              <input id="import-store" type="text" placeholder="Например, Магнит" maxlength="120">
+            </label>
+          </div>
+          <div class="import-actions">
+            <button id="btn-import-preview" class="btn btn-ghost" type="button">Проверить (предпросмотр)</button>
+            <button id="btn-import-apply" class="btn btn-primary" type="button">Загрузить в базу</button>
+            <button id="btn-import-template" class="btn btn-ghost" type="button">⬇ Шаблон CSV</button>
+          </div>
+          <div id="import-result" class="import-result hidden"></div>
+        </section>
+      </div>
+
       <div id="list-error" class="error-box hidden" role="alert"></div>
       <div id="obs-list" class="obs-list"></div>
     </div>
@@ -198,6 +258,7 @@
       var token = '';
       var filter = 'pending';
       var toastTimer = null;
+      var regionsList = [];
 
       try { token = sessionStorage.getItem(STORAGE_KEY) || ''; } catch (e) { token = ''; }
 
@@ -266,6 +327,149 @@
         return data;
       }
 
+      async function apiUpload(path, formData) {
+        var response = await fetch(path, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'X-Admin-Token': token },
+          body: formData,
+        });
+        var data = null;
+        try { data = await response.json(); } catch (e) { data = null; }
+        if (!response.ok) {
+          var detail = data && data.detail ? data.detail : 'Ошибка сервера (' + response.status + ')';
+          if (Array.isArray(detail)) detail = detail.map(function (d) { return d.msg || String(d); }).join('; ');
+          var error = new Error(detail);
+          error.status = response.status;
+          throw error;
+        }
+        return data;
+      }
+
+      function fmtBytes(size) {
+        var bytes = Number(size) || 0;
+        if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' МБ';
+        if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' КБ';
+        return bytes + ' Б';
+      }
+
+      function renderAutomation(snapshotsData, backupsData) {
+        var snaps = (snapshotsData && snapshotsData.snapshots) || [];
+        var snapsInfo = $('snapshots-info');
+        if (!snaps.length) {
+          snapsInfo.textContent = 'Снимков пока нет.';
+        } else {
+          var lines = ['Всего дат: ' + snaps.length + '. Последние:'];
+          snaps.slice(0, 3).forEach(function (s) {
+            lines.push(s.snapshot_date + ' — ' + s.rows_count + ' строк (регионов: ' + s.regions_count + ')');
+          });
+          snapsInfo.innerHTML = lines.map(escapeHtml).join('<br>');
+        }
+        var backups = (backupsData && backupsData.backups) || [];
+        var backupsInfo = $('backups-info');
+        if (!backups.length) {
+          backupsInfo.textContent = 'Резервных копий пока нет.';
+        } else {
+          var blines = ['Всего копий: ' + backups.length + '. Последние:'];
+          backups.slice(0, 3).forEach(function (b) {
+            blines.push(b.filename + ' — ' + fmtBytes(b.size_bytes) + ', ' + fmtDateTime(b.modified_at));
+          });
+          backupsInfo.innerHTML = blines.map(escapeHtml).join('<br>');
+        }
+      }
+
+      function renderImportRegions() {
+        var select = $('import-region');
+        if (!select) return;
+        var current = select.value;
+        select.innerHTML = '<option value="">— из файла / не выбран —</option>';
+        regionsList.forEach(function (region) {
+          var option = document.createElement('option');
+          option.value = String(region.id);
+          option.textContent = region.name;
+          select.appendChild(option);
+        });
+        if (current) select.value = current;
+      }
+
+      function renderImportResult(data) {
+        var box = $('import-result');
+        box.classList.remove('hidden');
+        var title = data.mode === 'apply' ? '✅ Загрузка выполнена' : '🔍 Предпросмотр (в базу ничего не записано)';
+        var parts = [];
+        parts.push('<strong>' + title + '</strong>');
+        parts.push('Строк в файле: <strong>' + data.total_rows + '</strong> · корректных: <strong class="import-ok">' + data.valid_rows + '</strong>' +
+          ' · создано цен: <strong>' + data.created + '</strong> · ошибок: <strong class="' + (data.errors_count ? 'import-err' : '') + '">' + data.errors_count + '</strong>');
+        if (data.sample && data.sample.length) {
+          parts.push('<div style="margin-top:8px"><strong>Примеры корректных строк:</strong><ul>' + data.sample.map(function (row) {
+            return '<li>строка ' + row.row + ': ' + escapeHtml(row.item_name) + ' (' + escapeHtml(row.pack_label) + ') — ' +
+              fmtMoney(row.price) + ', регион ' + row.region_id + (row.store ? ', магазин: ' + escapeHtml(row.store) : '') + '</li>';
+          }).join('') + '</ul></div>');
+        }
+        if (data.errors && data.errors.length) {
+          parts.push('<div style="margin-top:8px"><strong class="import-err">Ошибки:</strong><ul>' + data.errors.map(function (err) {
+            return '<li>строка ' + err.row + ': ' + escapeHtml(err.error) + '</li>';
+          }).join('') + '</ul></div>');
+        }
+        box.innerHTML = parts.join('<br>');
+      }
+
+      async function runImport(mode) {
+        var fileInput = $('import-file');
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          showToast('Сначала выберите файл .csv или .xlsx');
+          return;
+        }
+        var params = new URLSearchParams();
+        params.set('mode', mode);
+        var regionId = $('import-region').value;
+        if (regionId) params.set('region_id', regionId);
+        var store = $('import-store').value.trim();
+        if (store) params.set('store', store);
+        var formData = new FormData();
+        formData.append('file', file);
+        var previewBtn = $('btn-import-preview');
+        var applyBtn = $('btn-import-apply');
+        previewBtn.disabled = true;
+        applyBtn.disabled = true;
+        try {
+          var data = await apiUpload('/api/admin/import/prices?' + params.toString(), formData);
+          renderImportResult(data);
+          if (mode === 'apply') {
+            showToast('Импорт завершён: создано цен — ' + data.created);
+            await loadAll();
+          }
+        } catch (error) {
+          var box = $('import-result');
+          box.classList.remove('hidden');
+          box.innerHTML = '<strong class="import-err">Ошибка импорта:</strong> ' + escapeHtml(error.message);
+          if (error.status === 401) {
+            $('login-error').textContent = 'Неверный токен администратора.';
+            $('login-error').classList.remove('hidden');
+          }
+        } finally {
+          previewBtn.disabled = false;
+          applyBtn.disabled = false;
+        }
+      }
+
+      function downloadImportTemplate() {
+        var lines = [
+          'external_id;price;region_id;city_id;store;observed_at;note',
+          'cat-dairy-0-0;85;1;;Магнит;' + new Date().toISOString().slice(0, 10) + ';акция',
+          'cat-dairy-0-6;70;1;;Пятёрочка;;',
+        ];
+        var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        link.href = url;
+        link.download = 'price-import-template.csv';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      }
+
       function setView(loggedIn) {
         $('login-view').classList.toggle('hidden', loggedIn);
         $('dashboard-view').classList.toggle('hidden', !loggedIn);
@@ -322,6 +526,7 @@
                 '<div class="obs-cell"><span>Отправлено</span><strong>' + escapeHtml(fmtDateTime(obs.created_at)) + '</strong></div>' +
               '</div>' +
               (obs.note ? '<div class="obs-note">💬 ' + escapeHtml(obs.note) + '</div>' : '') +
+              (obs.moderation_note ? '<div class="obs-note obs-modnote">🤖 ' + escapeHtml(obs.moderation_note) + '</div>' : '') +
               actions +
             '</article>';
         }).join('');
@@ -332,15 +537,26 @@
         $('login-error').classList.add('hidden');
         $('list-error').classList.add('hidden');
         try {
-          var stats = await api('/api/admin/stats');
+          var query = filter ? ('?status=' + encodeURIComponent(filter) + '&limit=500') : '?limit=500';
+          var results = await Promise.all([
+            api('/api/admin/stats'),
+            api('/api/admin/observations' + query),
+            api('/api/admin/snapshots?limit=10'),
+            api('/api/admin/backups'),
+          ]);
+          var stats = results[0];
+          var data = results[1];
+          if (!regionsList.length) {
+            try {
+              var regionsData = await api('/api/regions');
+              regionsList = regionsData.regions || [];
+              renderImportRegions();
+            } catch (e) { /* ignore */ }
+          }
           setView(true);
           renderStats(stats);
-          var query = filter ? ('?status=' + encodeURIComponent(filter) + '&limit=500') : '?limit=500';
-          var data = await api('/api/admin/observations' + query);
+          renderAutomation(results[2], results[3]);
           renderObservations(data.observations || []);
-          if (!$('dashboard-view').classList.contains('hidden')) {
-            // фокус не переводим, просто обновляем
-          }
         } catch (error) {
           if (error.status === 401) {
             token = '';
@@ -408,6 +624,36 @@
           if (!btn || btn.disabled) return;
           review(Number(btn.dataset.id), btn.dataset.action);
         });
+        $('btn-snapshot').addEventListener('click', async function () {
+          var btn = $('btn-snapshot');
+          btn.disabled = true;
+          try {
+            var result = await api('/api/admin/snapshots', { method: 'POST' });
+            var snap = result.snapshot;
+            showToast('Снимок цен на ' + snap.date + ' создан: ' + snap.total_rows + ' строк');
+            await loadAll();
+          } catch (error) {
+            showToast('Не удалось создать снимок: ' + error.message);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        $('btn-backup').addEventListener('click', async function () {
+          var btn = $('btn-backup');
+          btn.disabled = true;
+          try {
+            var result = await api('/api/admin/backup', { method: 'POST' });
+            showToast('Резервная копия создана: ' + result.backup.filename);
+            await loadAll();
+          } catch (error) {
+            showToast('Не удалось создать копию: ' + error.message);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        $('btn-import-preview').addEventListener('click', function () { runImport('preview'); });
+        $('btn-import-apply').addEventListener('click', function () { runImport('apply'); });
+        $('btn-import-template').addEventListener('click', downloadImportTemplate);
         if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
           $('local-hint').classList.remove('hidden');
         }

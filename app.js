@@ -1388,11 +1388,19 @@
     const container = $('analytics-content');
     container.innerHTML = '<div class="an-card card"><p class="hint">Загружаем аналитику…</p></div>';
     try {
-      const data = await apiJson('/api/analytics/summary' + (selectedRegion ? '?region_id=' + selectedRegion.id : ''));
+      const regionQuery = selectedRegion ? '?region_id=' + selectedRegion.id : '';
+      const dynamicsQuery = selectedRegion
+        ? '?region_id=' + selectedRegion.id + '&days=90'
+        : '?days=90';
+      const [data, dynamics] = await Promise.all([
+        apiJson('/api/analytics/summary' + regionQuery),
+        apiJson('/api/analytics/dynamics' + dynamicsQuery).catch(() => null),
+      ]);
       $('analytics-region-label').textContent = data.region
         ? 'Регион: ' + data.region.name + (selectedCity ? ' · город: ' + selectedCity.name : '')
         : 'Россия — федеральные ориентировочные цены. Выберите регион в шапке, чтобы увидеть цены и отклонения по региону.';
       renderAnalyticsSummary(data);
+      renderDynamics(dynamics);
       populateAnalyticsGroupSelect(data);
       await loadGroupAnalytics();
     } catch (err) {
@@ -1470,6 +1478,7 @@
       changesHtml +
       '</div>' +
       '</div>';
+    html += '<div id="analytics-dynamics"></div>';
     html += '<div class="an-card card">' +
       '<div class="an-card-head">' +
       '<h3 class="an-title">🔎 Сравнение марок в группе</h3>' +
@@ -1479,6 +1488,101 @@
       '</div>';
 
     $('analytics-content').innerHTML = html;
+  }
+
+  function formatShortDate(iso) {
+    const parts = String(iso || '').split('-');
+    return parts.length === 3 ? parts[2] + '.' + parts[1] : String(iso || '');
+  }
+
+  function renderDynamics(dynamics) {
+    const container = $('analytics-dynamics');
+    if (!container) return;
+    if (!dynamics || !dynamics.dates || !dynamics.dates.length) {
+      container.innerHTML = '<div class="an-card card">' +
+        '<h3 class="an-title">📈 Динамика цен</h3>' +
+        '<p class="hint an-hint">История цен ещё не накоплена. Снимки делаются автоматически раз в день; как только появятся два снимка, здесь будет график индекса цен и список изменившихся товаров.</p>' +
+        '</div>';
+      return;
+    }
+
+    const series = dynamics.series || [];
+    const firstDate = dynamics.dates[0];
+    const lastDate = dynamics.dates[dynamics.dates.length - 1];
+    const last = series[series.length - 1];
+    const periodLabel = firstDate === lastDate ? escapeHtml(formatShortDate(firstDate)) : escapeHtml(formatShortDate(firstDate)) + ' — ' + escapeHtml(formatShortDate(lastDate));
+
+    let html = '<div class="an-card card">' +
+      '<h3 class="an-title">📈 Динамика цен за ' + dynamics.days + ' дн.</h3>' +
+      '<p class="hint an-hint">Индекс цен по ежедневным снимкам (' + periodLabel + '): 100 — уровень первого снимка. Снимки делаются автоматически раз в день.</p>';
+
+    if (series.length >= 2) {
+      const width = 640;
+      const height = 170;
+      const padX = 34;
+      const padY = 18;
+      const values = series.map((s) => s.index);
+      let minV = Math.min.apply(null, values);
+      let maxV = Math.max.apply(null, values);
+      if (maxV - minV < 0.5) {
+        minV -= 1;
+        maxV += 1;
+      }
+      const stepX = (width - padX * 2) / (series.length - 1);
+      const points = series.map((s, i) => ({
+        x: padX + stepX * i,
+        y: height - padY - ((s.index - minV) / (maxV - minV)) * (height - padY * 2),
+        date: s.date,
+        index: s.index,
+      }));
+      const polyline = points.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+      const area = 'M ' + points[0].x.toFixed(1) + ' ' + (height - padY).toFixed(1) + ' ' +
+        points.map((p) => 'L ' + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ') +
+        ' L ' + points[points.length - 1].x.toFixed(1) + ' ' + (height - padY).toFixed(1) + ' Z';
+      const labelIndexes = series.length <= 5
+        ? series.map((_, i) => i)
+        : [0, Math.floor((series.length - 1) / 2), series.length - 1];
+      const labelsHtml = labelIndexes.map((i) => {
+        const p = points[i];
+        const anchor = i === 0 ? 'start' : i === series.length - 1 ? 'end' : 'middle';
+        return '<text x="' + p.x.toFixed(1) + '" y="' + (height - 3) + '" text-anchor="' + anchor + '" class="dyn-label">' + escapeHtml(formatShortDate(p.date)) + '</text>';
+      }).join('');
+      const dots = points.map((p) =>
+        '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (series.length > 30 ? 2 : 3.2) + '" class="dyn-dot"><title>' + escapeHtml(p.date) + ': ' + fmtNum(p.index, 2) + '</title></circle>'
+      ).join('');
+      const svg = '<svg viewBox="0 0 ' + width + ' ' + height + '" class="dyn-chart" role="img" aria-label="График индекса цен">' +
+        '<line x1="' + padX + '" y1="' + (height - padY) + '" x2="' + (width - padX) + '" y2="' + (height - padY) + '" class="dyn-axis"></line>' +
+        '<path d="' + area + '" class="dyn-area"></path>' +
+        '<polyline points="' + polyline + '" class="dyn-line"></polyline>' +
+        dots + labelsHtml +
+        '</svg>';
+      const indexChange = last.index - 100;
+      const summaryHtml = '<div class="dyn-summary">' +
+        '<div class="mini-stat"><span>Снимков</span><strong>' + series.length + '</strong></div>' +
+        '<div class="mini-stat"><span>Индекс сейчас</span><strong>' + fmtNum(last.index, 2) + '</strong></div>' +
+        '<div class="mini-stat"><span>Изменение</span><strong>' + (indexChange > 0 ? '+' : '') + fmtNum(indexChange, 2) + '%</strong></div>' +
+        '<div class="mini-stat"><span>Товаров в сравнении</span><strong>' + dynamics.items_tracked + '</strong></div>' +
+        '</div>';
+
+      const changes = dynamics.changes || [];
+      const changesHtml = changes.length
+        ? '<ul class="change-list dyn-changes">' + changes.map((ch) =>
+            '<li class="change-row">' +
+            '<div class="change-info"><strong>' + escapeHtml(ch.name) + '</strong><span class="spread-sub">' + escapeHtml(ch.group_name) + ' · ' + escapeHtml(ch.pack_label) + '</span></div>' +
+            '<div class="change-prices"><span class="price-old">' + fmtMoney(ch.first_price) + '</span> → <strong>' + fmtMoney(ch.last_price) + '</strong> <span class="spread-sub">(' + fmtNum(ch.last_per_base, 2) + ' ₽/' + escapeHtml(ch.per_base_label) + ')</span></div>' +
+            '<div>' + changeChip(ch.change_percent) + '</div>' +
+            '</li>'
+          ).join('') + '</ul>'
+        : '<p class="hint an-hint" style="margin:10px 0 0">За период цены не изменились.</p>';
+
+      html += '<div class="dyn-wrap">' + svg + summaryHtml + '</div>' + changesHtml;
+    } else {
+      html += '<div class="empty-state">Пока есть только один снимок (' + escapeHtml(formatShortDate(firstDate)) +
+        '). Как только появится второй (на следующий день или после ручного снимка в админке), здесь появится график и список подорожавших или подешевевших товаров.</div>';
+    }
+
+    html += '</div>';
+    container.innerHTML = html;
   }
 
   function populateAnalyticsGroupSelect(summary) {

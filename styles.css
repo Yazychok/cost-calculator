@@ -701,6 +701,10 @@ input[type="number"] {
     grid-template-columns: 1fr;
   }
 
+  .dyn-wrap {
+    grid-template-columns: 1fr;
+  }
+
   .region-bar-inner select,
   .region-bar-inner input[type="search"] {
     flex: 1 1 140px;
@@ -1418,6 +1422,63 @@ input[type="number"] {
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+/* ---------- Динамика цен ---------- */
+
+.dyn-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(180px, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.dyn-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.dyn-axis {
+  stroke: #e8dcd1;
+  stroke-width: 1.5;
+}
+
+.dyn-line {
+  fill: none;
+  stroke: #b4532a;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dyn-area {
+  fill: rgba(180, 83, 42, 0.1);
+  stroke: none;
+}
+
+.dyn-dot {
+  fill: #ffffff;
+  stroke: #b4532a;
+  stroke-width: 2;
+}
+
+.dyn-label {
+  font-size: 11px;
+  fill: #7d6d63;
+  font-family: inherit;
+}
+
+.dyn-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dyn-changes {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
 
 /* ---------- Бейджи источника цены ---------- */

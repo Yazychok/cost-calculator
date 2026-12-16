@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import secrets
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from app import analytics
+from app import analytics, automation, importer
 from app.config import Settings, load_settings
 from app.db import Database
 from app.schemas import PriceObservationCreate
@@ -67,13 +69,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if not settings.docs_enabled:
         docs_kwargs = {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        task = None
+        if settings.automation_enabled:
+            task = asyncio.create_task(automation.automation_loop(db, settings))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
     app = FastAPI(
         title="Калькулятор себестоимости API",
         version=VERSION,
         description=(
-            "Локальный бэкенд калькулятора себестоимости: каталог товаров России, "
-            "регионы и города, наблюдения цен с модерацией, аналитика по категориям и маркам."
+            "Бэкенд калькулятора себестоимости: каталог товаров России, регионы и города, "
+            "наблюдения цен с авто-модерацией, аналитика, снимки цен, импорт прайсов, резервные копии."
         ),
+        lifespan=lifespan,
         **docs_kwargs,
     )
     app.state.db = db
@@ -153,6 +169,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Группа товаров не найдена")
         return result
 
+    @app.get("/api/analytics/dynamics", tags=["analytics"], summary="Динамика цен по снимкам (индекс и изменения)")
+    def analytics_dynamics(
+        region_id: int | None = Query(default=None, ge=1),
+        days: int = Query(default=90, ge=1, le=365),
+        db: Database = Depends(get_db),
+    ) -> dict:
+        if region_id is not None and db.get_region(region_id) is None:
+            raise HTTPException(status_code=404, detail="Регион не найден")
+        return analytics.analytics_dynamics(db, region_id=region_id, days=days)
+
     # ------------------------------------------------------------------ #
     # Наблюдения цен (краудсорсинг)
     # ------------------------------------------------------------------ #
@@ -163,7 +189,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db: Database = Depends(get_db),
         settings: Settings = Depends(get_settings),
     ) -> dict:
-        if db.get_item(payload.item_id) is None:
+        item = db.get_item(payload.item_id)
+        if item is None:
             raise HTTPException(status_code=404, detail="Товар не найден")
 
         region_id = payload.region_id
@@ -188,7 +215,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if observed_at > now + timedelta(days=1):
             raise HTTPException(status_code=422, detail="Дата наблюдения не может быть в будущем")
 
-        status = "approved" if settings.auto_approve else "pending"
+        # Текущая цена региона (последнее одобренное наблюдение) или базовая цена каталога
+        current = db.latest_approved_for_item(payload.item_id, region_id)
+        reference_price = float(current["price"]) if current else float(item["base_price"])
+
+        if settings.auto_approve:
+            status = "approved"
+            moderation_note = "Автоматическое одобрение (AUTO_APPROVE=1)"
+        else:
+            status, moderation_note = automation.moderate_price(
+                float(payload.price),
+                base_price=float(item["base_price"]),
+                reference_price=reference_price,
+                auto_moderate=settings.auto_moderate,
+                auto_approve_max_deviation=settings.auto_approve_max_deviation,
+            )
+
         observation_id = db.create_observation(
             item_id=payload.item_id,
             region_id=region_id,
@@ -199,12 +241,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status=status,
             source="user",
             note=payload.note,
+            moderation_note=moderation_note,
         )
-        message = (
-            "Цена принята"
-            if status == "approved"
-            else "Цена принята и отправлена на модерацию"
-        )
+
+        if status == "approved":
+            message = "Цена принята и уже учтена в каталоге"
+        elif status == "rejected":
+            message = "Цена отклонена автоматической проверкой. " + (moderation_note or "")
+        else:
+            message = "Цена принята и отправлена на модерацию"
         return {"observation": db.get_observation(observation_id), "message": message}
 
     # ------------------------------------------------------------------ #
@@ -253,6 +298,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: None = Depends(require_admin),
     ) -> dict:
         return _review_observation(db, observation_id, "rejected")
+
+    # ------------------------------------------------------------------ #
+    # Автоматизация: снимки цен, резервные копии, импорт прайсов
+    # ------------------------------------------------------------------ #
+
+    @app.post("/api/admin/snapshots", tags=["admin"], summary="Создать снимок цен (сейчас или на дату)")
+    def admin_create_snapshot(
+        date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        db: Database = Depends(get_db),
+        settings: Settings = Depends(get_settings),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        if date is not None:
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Дата должна быть в формате ГГГГ-ММ-ДД") from exc
+        return {"snapshot": automation.create_snapshot(db, date, settings.timezone)}
+
+    @app.get("/api/admin/snapshots", tags=["admin"], summary="Список снимков цен по датам")
+    def admin_list_snapshots(
+        limit: int = Query(default=30, ge=1, le=365),
+        db: Database = Depends(get_db),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        items = db.list_snapshots(limit=limit)
+        return {"total": len(items), "snapshots": items}
+
+    @app.post("/api/admin/backup", tags=["admin"], summary="Создать резервную копию базы")
+    def admin_create_backup(
+        db: Database = Depends(get_db),
+        settings: Settings = Depends(get_settings),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        return {"backup": automation.create_backup(db.path, settings.backup_dir, settings.backup_keep)}
+
+    @app.get("/api/admin/backups", tags=["admin"], summary="Список резервных копий")
+    def admin_list_backups(
+        settings: Settings = Depends(get_settings),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        items = automation.list_backups(settings.backup_dir)
+        return {"total": len(items), "backups": items}
+
+    @app.post(
+        "/api/admin/import/prices",
+        tags=["admin"],
+        summary="Импорт прайса из CSV/XLSX (mode=preview — проверка, mode=apply — загрузка)",
+    )
+    async def admin_import_prices(
+        file: UploadFile = File(...),
+        mode: str = Query(default="preview", pattern="^(preview|apply)$"),
+        region_id: int | None = Query(default=None, ge=1),
+        store: str | None = Query(default=None, max_length=120),
+        db: Database = Depends(get_db),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        if region_id is not None and db.get_region(region_id) is None:
+            raise HTTPException(status_code=422, detail="Регион не найден")
+        content = await file.read()
+        try:
+            rows = importer.parse_price_file(file.filename or "", content)
+        except importer.ImportFileError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return importer.process_price_rows(
+            db,
+            rows,
+            default_region_id=region_id,
+            default_store=store,
+            filename=file.filename or "",
+            mode=mode,
+        )
 
     # ------------------------------------------------------------------ #
     # Страница администратора (простая модерация без Swagger)

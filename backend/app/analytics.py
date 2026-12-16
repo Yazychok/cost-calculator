@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import statistics
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.db import Database, now_iso
@@ -296,3 +297,95 @@ def analytics_summary(db: Database, region_id: int | None = None) -> dict:
         "top_spread_groups": group_spreads[:10],
         "top_changes": top_changes[:10],
     }
+
+
+def analytics_dynamics(db: Database, region_id: int | None = None, days: int = 90) -> dict:
+    """Динамика цен по ежедневным снимкам: индекс цен и самые изменившиеся товары."""
+    region = db.get_region(region_id) if region_id is not None else None
+    date_from = (datetime.now(timezone.utc).date() - timedelta(days=int(days))).isoformat()
+    rows = db.snapshot_rows(region_id, date_from)
+    items_by_id = {int(item["id"]): item for item in db.list_items()}
+
+    by_date: dict[str, dict[int, dict]] = {}
+    for row in rows:
+        by_date.setdefault(row["snapshot_date"], {})[int(row["item_id"])] = row
+    dates = sorted(by_date.keys())
+
+    result: dict[str, Any] = {
+        "region": region,
+        "days": int(days),
+        "dates": dates,
+        "series": [],
+        "changes": [],
+        "items_tracked": 0,
+    }
+    if not dates:
+        return result
+
+    def raw_per_base(snapshot_row: dict) -> float | None:
+        item = items_by_id.get(int(snapshot_row["item_id"]))
+        if item is None:
+            return None
+        return per_base_price(
+            float(snapshot_row["price"]),
+            float(item["pack_amount"]),
+            normalize_unit(item["unit"]),
+        )
+
+    first_map = by_date[dates[0]]
+    first_per_base: dict[int, float] = {}
+    for item_id, snap in first_map.items():
+        value = raw_per_base(snap)
+        if value is not None:
+            first_per_base[item_id] = value
+
+    for day in dates:
+        current = {
+            item_id: raw_per_base(snap) for item_id, snap in by_date[day].items()
+        }
+        common = [
+            item_id
+            for item_id, base_value in first_per_base.items()
+            if base_value > 0 and current.get(item_id) is not None
+        ]
+        base_sum = sum(first_per_base[item_id] for item_id in common)
+        current_sum = sum(current[item_id] for item_id in common)
+        index_value = round(current_sum / base_sum * 100.0, 2) if base_sum > 0 else 100.0
+        result["series"].append(
+            {"date": day, "index": index_value, "items_count": len(by_date[day])}
+        )
+
+    last_map = by_date[dates[-1]]
+    result["items_tracked"] = len(set(first_map) & set(last_map))
+    changes: list[dict] = []
+    for item_id in set(first_map) & set(last_map):
+        item = items_by_id.get(item_id)
+        if item is None:
+            continue
+        first_pb = raw_per_base(first_map[item_id])
+        last_pb = raw_per_base(last_map[item_id])
+        if first_pb is None or last_pb is None or first_pb <= 0:
+            continue
+        change = (last_pb - first_pb) / first_pb * 100.0
+        if abs(change) < 0.005:
+            continue
+        unit = normalize_unit(item["unit"])
+        changes.append(
+            {
+                "item_id": item_id,
+                "name": item["name"],
+                "brand": item["brand"],
+                "group_name": item["group_name"],
+                "category_name": item["category_name"],
+                "pack_label": item["pack_label"],
+                "first_price": round(float(first_map[item_id]["price"]), 2),
+                "last_price": round(float(last_map[item_id]["price"]), 2),
+                "first_per_base": round(first_pb, 4),
+                "last_per_base": round(last_pb, 4),
+                "per_base_label": per_base_label(unit),
+                "change_percent": round(change, 2),
+            }
+        )
+    changes.sort(key=lambda c: (-abs(c["change_percent"]), c["name"]))
+    result["changes"] = changes[:20]
+    return result

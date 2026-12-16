@@ -56,11 +56,27 @@ CREATE TABLE IF NOT EXISTS price_observations (
     source TEXT NOT NULL DEFAULT 'user' CHECK(source IN ('user', 'receipt', 'partner', 'manual')),
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
     note TEXT,
+    moderation_note TEXT,
     created_at TEXT NOT NULL,
     reviewed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_obs_item_region ON price_observations(item_id, region_id, status, observed_at);
 CREATE INDEX IF NOT EXISTS idx_obs_status ON price_observations(status);
+
+-- Ежедневные снимки эффективных цен: история и динамика.
+-- region_id IS NULL — федеральные базовые цены каталога.
+CREATE TABLE IF NOT EXISTS price_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_date TEXT NOT NULL,
+    region_id INTEGER,
+    item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+    price REAL NOT NULL CHECK(price > 0),
+    source TEXT NOT NULL DEFAULT 'catalog',
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_unique
+    ON price_snapshots(snapshot_date, IFNULL(region_id, 0), item_id);
+CREATE INDEX IF NOT EXISTS idx_snapshots_region_date ON price_snapshots(region_id, snapshot_date);
 """
 
 _OBSERVATION_SELECT = """
@@ -68,7 +84,8 @@ SELECT o.id, o.item_id, i.name AS item_name, i.brand, i.pack_label, i.pack_amoun
        g.id AS group_id, g.name AS group_name, g.category_id, g.category_name,
        o.region_id, r.name AS region_name,
        o.city_id, c.name AS city_name,
-       o.store, o.price, o.observed_at, o.source, o.status, o.note, o.created_at, o.reviewed_at
+       o.store, o.price, o.observed_at, o.source, o.status, o.note, o.moderation_note,
+       o.created_at, o.reviewed_at
 FROM price_observations o
 JOIN catalog_items i ON i.id = o.item_id
 JOIN catalog_groups g ON g.id = i.group_id
@@ -113,6 +130,11 @@ class Database:
     def init_schema(self) -> None:
         with self._connect(write=True) as conn:
             conn.executescript(SCHEMA)
+            # Миграция для баз, созданных до появления заметок автомодерации
+            cur = conn.execute("PRAGMA table_info(price_observations)")
+            columns = {row[1] for row in cur.fetchall()}
+            if "moderation_note" not in columns:
+                conn.execute("ALTER TABLE price_observations ADD COLUMN moderation_note TEXT")
 
     def seed_regions(self, regions_json: str | Path) -> int:
         with self._connect(write=True) as conn:
@@ -229,19 +251,22 @@ class Database:
             ).fetchone()
             return dict(row) if row else None
 
+    _ITEM_SELECT = """
+        SELECT i.id, i.external_id, i.group_id, g.name AS group_name,
+               g.category_id, g.category_name, i.brand, i.name,
+               i.pack_label, i.pack_amount, i.unit, i.base_price
+        FROM catalog_items i
+        JOIN catalog_groups g ON g.id = i.group_id
+    """
+
     def get_item(self, item_id: int) -> dict | None:
         with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT i.id, i.external_id, i.group_id, g.name AS group_name,
-                       g.category_id, g.category_name, i.brand, i.name,
-                       i.pack_label, i.pack_amount, i.unit, i.base_price
-                FROM catalog_items i
-                JOIN catalog_groups g ON g.id = i.group_id
-                WHERE i.id = ?
-                """,
-                (item_id,),
-            ).fetchone()
+            row = conn.execute(self._ITEM_SELECT + " WHERE i.id = ?", (item_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_item_by_external_id(self, external_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(self._ITEM_SELECT + " WHERE i.external_id = ?", (external_id,)).fetchone()
             return dict(row) if row else None
 
     def list_items(self, group_id: int | None = None, category_id: str | None = None) -> list[dict]:
@@ -283,15 +308,21 @@ class Database:
         status: str = "pending",
         source: str = "user",
         note: str | None = None,
+        moderation_note: str | None = None,
+        created_at: str | None = None,
     ) -> int:
         with self._connect(write=True) as conn:
             cur = conn.execute(
                 """
                 INSERT INTO price_observations
-                    (item_id, region_id, city_id, store, price, observed_at, source, status, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (item_id, region_id, city_id, store, price, observed_at, source, status,
+                     note, moderation_note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (item_id, region_id, city_id, store, float(price), observed_at, source, status, note, now_iso()),
+                (
+                    item_id, region_id, city_id, store, float(price), observed_at, source, status,
+                    note, moderation_note, created_at or now_iso(),
+                ),
             )
             return int(cur.lastrowid)
 
@@ -349,6 +380,29 @@ class Database:
             ).fetchall()
             return self._dicts(rows)
 
+    def latest_approved_for_item(self, item_id: int, region_id: int) -> dict | None:
+        """Самое свежее одобренное наблюдение по товару в регионе (текущая цена региона)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, price, observed_at, source
+                FROM price_observations
+                WHERE item_id = ? AND region_id = ? AND status = 'approved'
+                ORDER BY observed_at DESC, id DESC
+                LIMIT 1
+                """,
+                (item_id, region_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def regions_with_approved(self) -> list[int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT region_id FROM price_observations "
+                "WHERE status = 'approved' AND region_id IS NOT NULL ORDER BY region_id"
+            ).fetchall()
+            return [int(row["region_id"]) for row in rows]
+
     def count_observations(self, *, status: str | None = None, region_id: int | None = None) -> int:
         sql = "SELECT COUNT(*) FROM price_observations"
         clauses = []
@@ -385,13 +439,76 @@ class Database:
             return int(count)
 
     # ------------------------------------------------------------------ #
+    # Снимки цен (история и динамика)
+    # ------------------------------------------------------------------ #
+
+    def upsert_snapshot_rows(self, rows: list[tuple]) -> None:
+        """rows: (snapshot_date, region_id|None, item_id, price, source, created_at)."""
+        with self._connect(write=True) as conn:
+            conn.executemany(
+                """
+                INSERT INTO price_snapshots (snapshot_date, region_id, item_id, price, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO UPDATE SET
+                    price = excluded.price,
+                    source = excluded.source,
+                    created_at = excluded.created_at
+                """,
+                rows,
+            )
+
+    def snapshot_exists_for_date(self, snapshot_date: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM price_snapshots WHERE snapshot_date = ? AND region_id IS NULL LIMIT 1",
+                (snapshot_date,),
+            ).fetchone()
+            return row is not None
+
+    def snapshot_dates(self, region_id: int | None, date_from: str) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT snapshot_date FROM price_snapshots "
+                "WHERE region_id IS ? AND snapshot_date >= ? ORDER BY snapshot_date",
+                (region_id, date_from),
+            ).fetchall()
+            return [row["snapshot_date"] for row in rows]
+
+    def snapshot_rows(self, region_id: int | None, date_from: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT snapshot_date, region_id, item_id, price, source FROM price_snapshots "
+                "WHERE region_id IS ? AND snapshot_date >= ? ORDER BY snapshot_date, item_id",
+                (region_id, date_from),
+            ).fetchall()
+            return self._dicts(rows)
+
+    def list_snapshots(self, limit: int = 30) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT snapshot_date,
+                       COUNT(*) AS rows_count,
+                       COUNT(DISTINCT item_id) AS items_count,
+                       SUM(CASE WHEN region_id IS NULL THEN 1 ELSE 0 END) AS federal_rows,
+                       COUNT(DISTINCT region_id) AS regions_count
+                FROM price_snapshots
+                GROUP BY snapshot_date
+                ORDER BY snapshot_date DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return self._dicts(rows)
+
+    # ------------------------------------------------------------------ #
     # Сводка
     # ------------------------------------------------------------------ #
 
     def counts(self) -> dict:
         with self._connect() as conn:
             result = {}
-            for table in ("regions", "cities", "catalog_groups", "catalog_items", "price_observations"):
+            for table in ("regions", "cities", "catalog_groups", "catalog_items", "price_observations", "price_snapshots"):
                 (value,) = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
                 result[table] = int(value)
             return result

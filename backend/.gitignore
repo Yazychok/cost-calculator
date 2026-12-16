@@ -4,5 +4,8 @@ __pycache__/
 .pytest_cache/
 data/app.db
 data/app.db-*
+backups/
 .env
 *.log
+uvicorn.log
+uvicorn.err.log
