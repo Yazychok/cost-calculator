@@ -11,6 +11,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -281,7 +282,14 @@ def call_yandex(settings: Settings, facts: dict) -> list[dict]:
 def call_gigachat(settings: Settings, facts: dict) -> list[dict]:
     if not settings.gigachat_auth_key:
         raise RuntimeError("Не задана GIGACHAT_AUTHORIZATION_KEY")
-    with httpx.Client(timeout=settings.ai_timeout_seconds, verify=settings.gigachat_verify_tls) as client:
+    # GigaChat использует сертификаты российского УЦ (Минцифры): подставляем
+    # сборный CA-bundle (certifi + Russian Trusted Root/Sub CA), если он есть.
+    verify: bool | str = settings.gigachat_verify_tls
+    if verify and settings.gigachat_ca_bundle:
+        bundle = Path(settings.gigachat_ca_bundle)
+        if bundle.is_file():
+            verify = str(bundle)
+    with httpx.Client(timeout=settings.ai_timeout_seconds, verify=verify) as client:
         token_response = client.post(
             "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
             headers={

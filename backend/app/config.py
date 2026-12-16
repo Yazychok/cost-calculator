@@ -48,6 +48,7 @@ class Settings:
     gigachat_model: str = "GigaChat"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_verify_tls: bool = True
+    gigachat_ca_bundle: str | None = str(BACKEND_DIR / "certs" / "gigachat_ca_bundle.pem")
 
 
 def load_settings() -> Settings:
@@ -96,4 +97,8 @@ def load_settings() -> Settings:
         gigachat_model=os.getenv("GIGACHAT_MODEL", "GigaChat").strip() or "GigaChat",
         gigachat_scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip() or "GIGACHAT_API_PERS",
         gigachat_verify_tls=_env_flag("GIGACHAT_VERIFY_TLS", True),
+        gigachat_ca_bundle=(
+            os.getenv("GIGACHAT_CA_BUNDLE", "").strip()
+            or str(BACKEND_DIR / "certs" / "gigachat_ca_bundle.pem")
+        ),
     )

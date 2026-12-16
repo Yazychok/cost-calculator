@@ -50,7 +50,8 @@ py -m venv .venv
 | `GIGACHAT_AUTHORIZATION_KEY` | пусто | Ключ авторизации GigaChat API (Base64 `client_id:secret`) |
 | `GIGACHAT_MODEL` | `GigaChat` | Модель GigaChat (`GigaChat`, `GigaChat-Pro`, …) |
 | `GIGACHAT_SCOPE` | `GIGACHAT_API_PERS` | Область доступа GigaChat API |
-| `GIGACHAT_VERIFY_TLS` | `1` | `0` — отключить проверку TLS-сертификата GigaChat (если не установлен корневой сертификат Минцифры) |
+| `GIGACHAT_VERIFY_TLS` | `1` | Проверка TLS-сертификата GigaChat (по умолчанию включена, используется сборный CA-bundle из `certs/`) |
+| `GIGACHAT_CA_BUNDLE` | `backend/certs/gigachat_ca_bundle.pem` | Путь к CA-bundle для GigaChat: сертификаты `certifi` + Russian Trusted Root CA и Sub CA (Минцифры) |
 
 Все переменные можно положить в файл `backend/.env` (шаблон — `backend/.env.example`, сам `.env` в git не попадает).
 
@@ -171,6 +172,8 @@ with httpx.Client(base_url=BASE) as c:
 - **ИИ-провайдер (опционально):** если в `.env` задан `AI_PROVIDER=yandex` (+ `YANDEX_API_KEY`, `YANDEX_FOLDER_ID`) или `AI_PROVIDER=gigachat` (+ `GIGACHAT_AUTHORIZATION_KEY`), бэкенд отправляет модели компактный JSON фактов и системный промпт с требованием вернуть строгий JSON из 3–5 выводов; ответ парсится и валидируется. При любой ошибке (нет ключа, сеть, таймаут, невалидный JSON) — **автоматический откат на правила**, пользователь всегда видит результат. Для локальной проверки без ключей есть `AI_PROVIDER=mock` (демо-ответ).
 - **Кэш:** результаты хранятся в таблице `ai_insights` (ключ — `scope + region_id`, для федеральных `region_id=0`) на `AI_CACHE_TTL_HOURS` часов. Это экономит токены и ускоряет ответ. Принудительная перегенерация `refresh=true`: в режиме правил доступна всем, при платном ИИ-провайдере — только с заголовком `X-Admin-Token`.
 - **Как включить YandexGPT или GigaChat:** скопировать `backend/.env.example` в `backend/.env`, прописать `AI_PROVIDER` и ключи, перезапустить сервер. Больше ничего менять не нужно — фронтенд сам покажет бейдж источника («Правила» / «ИИ: YandexGPT» / «ИИ: GigaChat»).
+- **TLS для GigaChat:** API Сбера использует сертификаты российского УЦ (Минцифры), которых нет в стандартном наборе Python. В `backend/certs/` лежат официальные `russian_trusted_root_ca.pem` и `russian_trusted_sub_ca.pem` и собранный из них вместе с `certifi` файл `gigachat_ca_bundle.pem`; код автоматически использует его при проверке TLS. Отключать проверку (`GIGACHAT_VERIFY_TLS=0`) не рекомендуется.
+- **Секреты:** реальные ключи храните только в `backend/.env` (он в `.gitignore`), а не в `.env.example` — шаблон попадает в git.
 
 ## Данные
 
@@ -206,6 +209,7 @@ backend/
 │   ├── regions.json  # 89 регионов, 16 446 городов
 │   └── app.db        # рабочая БД (создаётся при запуске, в git не хранится)
 ├── backups/          # резервные копии app-*.db (создаются автоматически, в git не хранятся)
+├── certs/            # Russian Trusted Root/Sub CA и сборный CA-bundle для GigaChat TLS
 ├── scripts/
 │   ├── export_catalog.js  # catalog.js → data/catalog.json
 │   └── fetch_regions.py   # hh.ru/areas → data/regions.json
