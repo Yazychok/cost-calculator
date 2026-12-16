@@ -365,6 +365,17 @@ class Database:
             (count,) = conn.execute(sql, params).fetchone()
             return int(count)
 
+    def observations_by_status(self) -> dict[str, int]:
+        result = {"pending": 0, "approved": 0, "rejected": 0}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM price_observations GROUP BY status"
+            ).fetchall()
+            for row in rows:
+                result[row["status"]] = int(row["cnt"])
+        result["total"] = sum(result.values())
+        return result
+
     def count_regions_with_approved(self) -> int:
         with self._connect() as conn:
             (count,) = conn.execute(

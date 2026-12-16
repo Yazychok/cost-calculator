@@ -15,7 +15,8 @@
   } = window.CostCalc;
 
   const STORAGE_KEY = 'cost-calculator-v1';
-  const catalog = window.PRODUCT_CATALOG || { updated: '', categories: [] };
+  const REGION_KEY = 'cost-calculator-region-v1';
+  const staticCatalog = window.PRODUCT_CATALOG || { updated: '', categories: [] };
 
   const UNIT_OPTIONS = [
     ['g', 'г'],
@@ -29,6 +30,21 @@
 
   const moneyFmt = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const $ = (id) => document.getElementById(id);
+
+  // ------------------------------------------------------------------ //
+  // Состояние бэкенда, региона и аналитики
+  // ------------------------------------------------------------------ //
+
+  let apiMode = false;
+  let regions = [];
+  let selectedRegion = null;
+  let selectedCity = null;
+  let citySuggestions = [];
+  let cityTimer = null;
+  let analyticsGroupId = null;
+  let priceProduct = null;
+  let activeView = 'calc';
+  let catalog = normalizeStaticCatalog(staticCatalog);
 
   // ------------------------------------------------------------------ //
   // Утилиты
@@ -82,7 +98,78 @@
     node.textContent = text;
     node.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => node.classList.add('hidden'), 2600);
+    toastTimer = setTimeout(() => node.classList.add('hidden'), 3000);
+  }
+
+  // ------------------------------------------------------------------ //
+  // Нормализация каталога (локальный catalog.js и ответ API — в одну форму)
+  // ------------------------------------------------------------------ //
+
+  function normalizeStaticCatalog(raw) {
+    return {
+      updated: raw.updated || 'декабрь 2026',
+      categories: (raw.categories || []).map((cat) => ({
+        id: cat.id,
+        name: cat.name,
+        groups: (cat.groups || []).map((group) => ({
+          id: group.id == null ? null : group.id,
+          name: group.name,
+          products: (group.products || []).map((p) => ({
+            id: p.id,
+            dbId: null,
+            brand: p.brand,
+            name: p.name,
+            group: group.name,
+            categoryId: cat.id,
+            categoryName: cat.name,
+            packLabel: p.packLabel,
+            packAmount: Number(p.amount),
+            amount: Number(p.amount),
+            unit: p.unit,
+            price: Number(p.price),
+            basePrice: Number(p.price),
+            priceSource: 'catalog',
+            changePercent: 0,
+            store: null,
+            cityName: null,
+          })),
+        })),
+      })),
+    };
+  }
+
+  function normalizeApiCatalog(data) {
+    return {
+      updated: staticCatalog.updated || 'декабрь 2026',
+      categories: (data.categories || []).map((cat) => ({
+        id: cat.id,
+        name: cat.name,
+        groups: (cat.groups || []).map((group) => ({
+          id: group.id,
+          name: group.name,
+          products: (group.items || []).map((item) => ({
+            id: item.external_id,
+            dbId: item.id,
+            brand: item.brand,
+            name: item.name,
+            group: group.name,
+            categoryId: cat.id,
+            categoryName: cat.name,
+            packLabel: item.pack_label,
+            packAmount: Number(item.pack_amount),
+            amount: Number(item.pack_amount),
+            unit: item.unit,
+            price: Number(item.price),
+            basePrice: Number(item.base_price),
+            priceSource: item.price_source,
+            changePercent: Number(item.change_percent || 0),
+            store: item.store || null,
+            cityName: item.city_name || null,
+            priceUpdatedAt: item.price_updated_at || null,
+          })),
+        })),
+      })),
+    };
   }
 
   // ------------------------------------------------------------------ //
@@ -235,6 +322,220 @@
 
   function recipe() {
     return state.recipes.find((r) => r.id === state.activeRecipeId) || state.recipes[0];
+  }
+
+  // ------------------------------------------------------------------ //
+  // API-помощники
+  // ------------------------------------------------------------------ //
+
+  async function apiJson(path, options = {}) {
+    const opts = { method: options.method || 'GET', headers: { Accept: 'application/json' } };
+    if (options.body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(options.body);
+    }
+    if (options.headers) Object.assign(opts.headers, options.headers);
+    const response = await fetch(path, opts);
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!response.ok) {
+      let detail = data && data.detail ? data.detail : 'Ошибка сервера (' + response.status + ')';
+      if (Array.isArray(detail)) detail = detail.map((d) => d.msg || String(d)).join('; ');
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  async function detectBackend() {
+    try {
+      const response = await fetch('/api/health', { headers: { Accept: 'application/json' } });
+      if (!response.ok) return false;
+      const data = await response.json();
+      return Boolean(data && data.status === 'ok');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------------ //
+  // Регион и город
+  // ------------------------------------------------------------------ //
+
+  function loadRegionPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(REGION_KEY) || 'null');
+      return raw && typeof raw === 'object' ? raw : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function saveRegionPrefs() {
+    try {
+      localStorage.setItem(REGION_KEY, JSON.stringify({
+        regionId: selectedRegion ? selectedRegion.id : null,
+        cityId: selectedCity ? selectedCity.id : null,
+        cityName: selectedCity ? selectedCity.name : null,
+      }));
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  function populateRegionSelect() {
+    const select = $('region-select');
+    select.innerHTML = '';
+    const none = el('option', '', 'Россия — ориентировочные цены');
+    none.value = '';
+    select.appendChild(none);
+    for (const region of regions) {
+      const option = el('option', '', region.name);
+      option.value = String(region.id);
+      select.appendChild(option);
+    }
+    select.value = selectedRegion ? String(selectedRegion.id) : '';
+  }
+
+  function restoreRegionPrefs() {
+    const prefs = loadRegionPrefs();
+    selectedRegion = prefs && prefs.regionId
+      ? regions.find((r) => r.id === Number(prefs.regionId)) || null
+      : null;
+    selectedCity = null;
+    if (selectedRegion && prefs.cityId && prefs.cityName) {
+      selectedCity = { id: Number(prefs.cityId), name: prefs.cityName, region_id: selectedRegion.id };
+    }
+    populateRegionSelect();
+    $('city-input').disabled = !selectedRegion;
+    $('city-input').placeholder = selectedRegion ? 'Город (необязательно)' : 'Сначала выберите регион';
+    $('city-input').value = selectedCity ? selectedCity.name : '';
+    updateRegionStatus();
+  }
+
+  function updateRegionStatus() {
+    if (!apiMode) return;
+    const status = $('region-status');
+    if (selectedCity && selectedRegion) {
+      status.textContent = 'Цены: ' + selectedCity.name + ' (' + selectedRegion.name + ')';
+    } else if (selectedRegion) {
+      status.textContent = 'Цены: ' + selectedRegion.name + ' · по региону';
+    } else {
+      status.textContent = 'Ориентир: средние цены по России';
+    }
+    $('catalog-geo').textContent = selectedCity
+      ? 'Сейчас: ' + selectedCity.name + ', ' + selectedRegion.name + ' — региональные цены.'
+      : selectedRegion
+        ? 'Сейчас: ' + selectedRegion.name + ' — цены региона (где наблюдений нет — ориентир).'
+        : 'Сейчас: федеральные ориентировочные цены. Выберите регион в шапке, чтобы видеть цены региона.';
+  }
+
+  async function loadCatalogFromApi() {
+    if (!apiMode) return;
+    try {
+      const params = new URLSearchParams();
+      if (selectedRegion) params.set('region_id', String(selectedRegion.id));
+      const qs = params.toString();
+      const data = await apiJson('/api/catalog' + (qs ? '?' + qs : ''));
+      catalog = normalizeApiCatalog(data);
+      populateCategorySelects();
+      if (!$('catalog-modal').classList.contains('hidden')) renderCatalog();
+    } catch (err) {
+      console.warn('Не удалось загрузить каталог с сервера:', err);
+    }
+  }
+
+  async function refreshRegionData() {
+    await loadCatalogFromApi();
+    if (activeView === 'analytics') await loadAnalytics();
+  }
+
+  async function onRegionChange() {
+    const value = $('region-select').value;
+    selectedRegion = value ? regions.find((r) => String(r.id) === value) || null : null;
+    selectedCity = null;
+    citySuggestions = [];
+    $('city-list').innerHTML = '';
+    $('city-input').value = '';
+    $('city-input').disabled = !selectedRegion;
+    $('city-input').placeholder = selectedRegion ? 'Город (необязательно)' : 'Сначала выберите регион';
+    saveRegionPrefs();
+    updateRegionStatus();
+    await refreshRegionData();
+  }
+
+  function applyCitySelection(city) {
+    if (!city) {
+      if (!selectedCity) return;
+      selectedCity = null;
+      saveRegionPrefs();
+      updateRegionStatus();
+      refreshRegionData();
+      return;
+    }
+    if (selectedCity && selectedCity.id === city.id) return;
+    selectedCity = { id: city.id, name: city.name, region_id: selectedRegion ? selectedRegion.id : null };
+    saveRegionPrefs();
+    updateRegionStatus();
+    refreshRegionData();
+  }
+
+  function onCityInput() {
+    if (!selectedRegion) return;
+    const value = $('city-input').value.trim();
+    const exact = value
+      ? citySuggestions.find((c) => c.name.toLowerCase() === value.toLowerCase())
+      : null;
+    if (exact) applyCitySelection(exact);
+    else if (selectedCity) applyCitySelection(null);
+
+    clearTimeout(cityTimer);
+    if (value.length < 2) {
+      $('city-list').innerHTML = '';
+      return;
+    }
+    const regionId = selectedRegion.id;
+    cityTimer = setTimeout(async () => {
+      try {
+        const data = await apiJson('/api/regions/' + regionId + '/cities?q=' + encodeURIComponent(value));
+        if (!selectedRegion || selectedRegion.id !== regionId) return;
+        citySuggestions = (data.cities || []).slice(0, 30);
+        const datalist = $('city-list');
+        datalist.innerHTML = '';
+        for (const city of citySuggestions) {
+          const option = document.createElement('option');
+          option.value = city.name;
+          datalist.appendChild(option);
+        }
+      } catch (err) {
+        /* ignore */
+      }
+    }, 250);
+  }
+
+  function onCityChange() {
+    if (!selectedRegion) return;
+    const value = $('city-input').value.trim();
+    if (!value) {
+      applyCitySelection(null);
+      return;
+    }
+    const exact = citySuggestions.find((c) => c.name.toLowerCase() === value.toLowerCase());
+    if (exact) {
+      applyCitySelection(exact);
+      return;
+    }
+    const regionId = selectedRegion.id;
+    apiJson('/api/regions/' + regionId + '/cities?q=' + encodeURIComponent(value))
+      .then((data) => {
+        if (!selectedRegion || selectedRegion.id !== regionId) return;
+        const found = (data.cities || []).find((c) => c.name.toLowerCase() === value.toLowerCase());
+        if (found) applyCitySelection(found);
+      })
+      .catch(() => {});
   }
 
   // ------------------------------------------------------------------ //
@@ -685,12 +986,43 @@
     }
   }
 
+  async function syncPricesFromCatalog() {
+    if (!apiMode) return;
+    try {
+      const data = await apiJson('/api/catalog' + (selectedRegion ? '?region_id=' + selectedRegion.id : ''));
+      const map = new Map();
+      for (const cat of data.categories || []) {
+        for (const group of cat.groups || []) {
+          for (const item of group.items || []) map.set(item.external_id, item);
+        }
+      }
+      let updated = 0;
+      for (const ing of state.ingredients) {
+        if (!ing.catalogId) continue;
+        const item = map.get(ing.catalogId);
+        if (!item) continue;
+        const newPrice = Number(item.price);
+        if (Number.isFinite(newPrice) && newPrice > 0 && ing.price !== newPrice) {
+          ing.price = newPrice;
+          updated += 1;
+        }
+      }
+      saveState();
+      renderLibrary();
+      refreshDerived();
+      showToast(updated ? 'Обновлено цен: ' + updated + ' — пересчитали себестоимость' : 'Все цены уже актуальны');
+    } catch (err) {
+      showToast('Не удалось обновить цены: ' + err.message);
+    }
+  }
+
   // ------------------------------------------------------------------ //
-  // Каталог товаров России
+  // Каталог товаров
   // ------------------------------------------------------------------ //
 
   function populateCategorySelects() {
     const catalogSelect = $('catalog-category');
+    const previousCatalogValue = catalogSelect.value || 'all';
     catalogSelect.innerHTML = '';
     const all = el('option', '', 'Все категории (' + catalog.categories.length + ')');
     all.value = 'all';
@@ -700,8 +1032,12 @@
       option.value = category.id;
       catalogSelect.appendChild(option);
     }
+    catalogSelect.value = Array.from(catalogSelect.options).some((o) => o.value === previousCatalogValue)
+      ? previousCatalogValue
+      : 'all';
 
     const customSelect = $('custom-category');
+    const previousCustomValue = customSelect.value;
     customSelect.innerHTML = '';
     for (const category of catalog.categories) {
       const option = el('option', '', category.name);
@@ -711,14 +1047,15 @@
     const other = el('option', '', 'Другое');
     other.value = 'other';
     customSelect.appendChild(other);
+    if (Array.from(customSelect.options).some((o) => o.value === previousCustomValue)) {
+      customSelect.value = previousCustomValue;
+    }
 
     $('catalog-updated').textContent = catalog.updated || 'декабрь 2026';
   }
 
   function openCatalog() {
     $('catalog-modal').classList.remove('hidden');
-    $('catalog-search').value = '';
-    $('catalog-category').value = 'all';
     renderCatalog();
   }
 
@@ -748,6 +1085,13 @@
     refreshDerived();
   }
 
+  function changeChip(value) {
+    if (value === null || value === undefined) return '<span class="change-chip change-none">нет данных</span>';
+    const cls = value > 0 ? 'change-up' : value < 0 ? 'change-down' : 'change-zero';
+    const sign = value > 0 ? '+' : '';
+    return '<span class="change-chip ' + cls + '">' + sign + fmtNum(value, 2) + '%</span>';
+  }
+
   function buildCatalogRow(rowData, best) {
     const p = rowData.p;
     const isBest = best !== null && Math.abs(rowData.base - best) < 0.005;
@@ -756,6 +1100,14 @@
     const nameCell = el('div', 'cat-cell cat-cell-name');
     nameCell.appendChild(el('span', 'cat-brand', p.brand));
     if (isBest) nameCell.appendChild(el('span', 'badge-best', 'выгоднее'));
+    if (p.priceSource === 'user') {
+      nameCell.appendChild(el('span', 'badge-region', 'цена региона'));
+      if (p.changePercent) {
+        const chip = el('span', '');
+        chip.innerHTML = changeChip(p.changePercent);
+        nameCell.appendChild(chip.firstChild);
+      }
+    }
 
     const packCell = el('div', 'cat-cell cat-cell-pack', p.packLabel);
     const priceCell = el('div', 'cat-cell cat-cell-price', fmtMoney(p.price));
@@ -766,15 +1118,16 @@
       unitCell.appendChild(el('span', 'cat-per100', fmtNum(rowData.per100, 2) + ' ₽ / ' + per100Label(p.unit)));
     }
 
-    const btn = el('button', 'btn btn-sm', '');
-    btn.type = 'button';
+    const actions = el('div', 'cat-actions');
+    const addBtn = el('button', 'btn btn-sm', '');
+    addBtn.type = 'button';
     const setAdded = (flag) => {
-      btn.disabled = flag;
-      btn.textContent = flag ? '✓ В справочнике' : '＋ В справочник';
-      btn.className = 'btn btn-sm ' + (flag ? 'btn-added' : 'btn-soft');
+      addBtn.disabled = flag;
+      addBtn.textContent = flag ? '✓ В справочнике' : '＋ В справочник';
+      addBtn.className = 'btn btn-sm ' + (flag ? 'btn-added' : 'btn-soft');
     };
     setAdded(state.ingredients.some((i) => i.catalogId === p.id));
-    btn.addEventListener('click', () => {
+    addBtn.addEventListener('click', () => {
       if (state.ingredients.some((i) => i.catalogId === p.id)) {
         setAdded(true);
         return;
@@ -782,8 +1135,17 @@
       addFromCatalog(p);
       setAdded(true);
     });
+    actions.appendChild(addBtn);
 
-    row.append(nameCell, packCell, priceCell, unitCell, btn);
+    if (apiMode && p.dbId != null) {
+      const priceBtn = el('button', 'btn btn-ghost btn-sm btn-price', '₽ Внести цену');
+      priceBtn.type = 'button';
+      priceBtn.title = 'Указать цену этой упаковки в магазине';
+      priceBtn.addEventListener('click', () => openPriceModal(p));
+      actions.appendChild(priceBtn);
+    }
+
+    row.append(nameCell, packCell, priceCell, unitCell, actions);
     return row;
   }
 
@@ -795,6 +1157,8 @@
     const categoryId = $('catalog-category').value || 'all';
     let shownProducts = 0;
     let shownGroups = 0;
+
+    updateRegionStatus();
 
     const colhead = el('div', 'cat-colhead');
     for (const title of ['Марка / товар', 'Упаковка', 'Цена', 'За единицу', '']) {
@@ -889,7 +1253,6 @@
     }
     const temp = { price: price, packAmount: amount, unit: unit };
     const parts = ['Цена за единицу: ' + fmtNum(ingredientUnitCost(temp), 2) + ' ₽/' + unitLabel(unit)];
-    // для кг, л и шт цена за единицу упаковки уже совпадает с ценой за кг/л/шт — не дублируем
     if (perBaseLabel(unit) !== unitLabel(unit)) {
       parts.push(fmtNum(perBasePrice(temp), 2) + ' ₽/' + perBaseLabel(unit));
     }
@@ -937,6 +1300,258 @@
     $('library-search').value = '';
     closeCustomModal();
     showToast('«' + fullName + '» — добавлен в справочник');
+  }
+
+  // ------------------------------------------------------------------ //
+  // Внести цену (краудсорсинг)
+  // ------------------------------------------------------------------ //
+
+  function openPriceModal(product) {
+    priceProduct = product;
+    $('price-product').innerHTML =
+      '<strong>' + escapeHtml(product.name) + '</strong>' +
+      '<span>' + escapeHtml(product.packLabel) + ' · сейчас в каталоге: ' + fmtMoney(product.price) +
+      ' (' + (product.priceSource === 'user' ? 'цена региона' : 'федеральный ориентир') + ')</span>';
+    const geo = $('price-geo');
+    if (selectedCity && selectedRegion) geo.textContent = selectedCity.name + ', ' + selectedRegion.name;
+    else if (selectedRegion) geo.textContent = selectedRegion.name + ' (город не выбран)';
+    else geo.textContent = 'Регион не выбран — выберите регион в шапке сайта';
+    $('price-store').value = '';
+    $('price-value').value = '';
+    $('price-note').value = '';
+    $('price-error').classList.add('hidden');
+    $('price-modal').classList.remove('hidden');
+    $('btn-price-submit').disabled = !selectedRegion;
+    $('price-value').focus();
+  }
+
+  function closePriceModal() {
+    $('price-modal').classList.add('hidden');
+    priceProduct = null;
+  }
+
+  async function submitPrice() {
+    if (!priceProduct) return;
+    const errorEl = $('price-error');
+    const priceValue = nonNegative($('price-value').value);
+    if (!selectedRegion) {
+      errorEl.textContent = 'Сначала выберите регион или город в шапке сайта.';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    if (!(priceValue > 0)) {
+      errorEl.textContent = 'Укажите цену больше нуля.';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    const payload = {
+      item_id: priceProduct.dbId,
+      price: priceValue,
+      store: $('price-store').value.trim() || null,
+      note: $('price-note').value.trim() || null,
+    };
+    if (selectedCity) payload.city_id = selectedCity.id;
+    else payload.region_id = selectedRegion.id;
+
+    const submitBtn = $('btn-price-submit');
+    submitBtn.disabled = true;
+    try {
+      const data = await apiJson('/api/prices', { method: 'POST', body: payload });
+      const pending = data.observation && data.observation.status === 'pending';
+      closePriceModal();
+      showToast('Спасибо! ' + data.message + (pending ? ' После проверки цена появится в каталоге.' : ''));
+      if (activeView === 'analytics') loadAnalytics();
+    } catch (err) {
+      errorEl.textContent = 'Не удалось отправить цену: ' + err.message;
+      errorEl.classList.remove('hidden');
+      submitBtn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ //
+  // Разделы: калькулятор и аналитика
+  // ------------------------------------------------------------------ //
+
+  function setActiveView(view) {
+    if (view === 'analytics' && !apiMode) return;
+    activeView = view;
+    const calc = view === 'calc';
+    $('calc-view').classList.toggle('hidden', !calc);
+    $('analytics-view').classList.toggle('hidden', calc);
+    $('tab-calc').classList.toggle('active', calc);
+    $('tab-analytics').classList.toggle('active', !calc);
+    if (!calc) loadAnalytics();
+  }
+
+  async function loadAnalytics() {
+    if (!apiMode) return;
+    const container = $('analytics-content');
+    container.innerHTML = '<div class="an-card card"><p class="hint">Загружаем аналитику…</p></div>';
+    try {
+      const data = await apiJson('/api/analytics/summary' + (selectedRegion ? '?region_id=' + selectedRegion.id : ''));
+      $('analytics-region-label').textContent = data.region
+        ? 'Регион: ' + data.region.name + (selectedCity ? ' · город: ' + selectedCity.name : '')
+        : 'Россия — федеральные ориентировочные цены. Выберите регион в шапке, чтобы увидеть цены и отклонения по региону.';
+      renderAnalyticsSummary(data);
+      populateAnalyticsGroupSelect(data);
+      await loadGroupAnalytics();
+    } catch (err) {
+      container.innerHTML = '<div class="an-card card"><div class="empty-state">Не удалось загрузить аналитику: ' + escapeHtml(err.message) + '</div></div>';
+    }
+  }
+
+  function renderAnalyticsSummary(summary) {
+    const cov = summary.coverage;
+    const statsHtml = [
+      ['Товаров в каталоге', cov.items_total],
+      ['С ценами региона', cov.items_with_region_data],
+      ['Одобрено наблюдений', cov.observations_approved],
+      ['На модерации', cov.observations_pending],
+      ['Регионов с данными', cov.regions_with_data],
+    ].map(([label, value]) => '<div class="stat"><span>' + label + '</span><strong>' + value + '</strong></div>').join('');
+
+    const categoriesHtml = summary.categories.map((cat) =>
+      '<tr>' +
+      '<td><strong>' + escapeHtml(cat.name) + '</strong></td>' +
+      '<td class="num">' + cat.items + '</td>' +
+      '<td class="num">' + cat.groups_count + '</td>' +
+      '<td class="num">' + (cat.avg_spread_percent == null ? '—' : fmtNum(cat.avg_spread_percent, 1) + '%') + '</td>' +
+      '<td class="num">' + (cat.avg_change_vs_base_percent == null ? '<span class="change-chip change-none">нет данных</span>' : changeChip(cat.avg_change_vs_base_percent)) + '</td>' +
+      '</tr>'
+    ).join('');
+
+    const maxSpread = summary.top_spread_groups.length ? summary.top_spread_groups[0].spread_percent : 1;
+    const spreadHtml = summary.top_spread_groups.length
+      ? summary.top_spread_groups.map((g, i) => {
+          const width = Math.max(6, Math.min(100, g.spread_percent / maxSpread * 100)).toFixed(1);
+          return '<li class="spread-row">' +
+            '<div class="spread-main">' +
+            '<span class="spread-rank">' + (i + 1) + '</span>' +
+            '<div class="spread-info">' +
+            '<button type="button" class="link-btn" data-group-id="' + g.group_id + '">' + escapeHtml(g.group_name) + '</button>' +
+            '<span class="spread-sub">' + escapeHtml(g.category_name) + ' · ' + escapeHtml(g.cheapest_brand) + ' — ' + escapeHtml(g.priciest_brand) + ' · ' + g.items_count + ' ' + plural(g.items_count, 'марка', 'марки', 'марок') + '</span>' +
+            '</div>' +
+            '<span class="spread-value">+' + fmtNum(g.spread_percent, 1) + '%</span>' +
+            '</div>' +
+            '<div class="spread-bar"><span style="width:' + width + '%"></span></div>' +
+            '<div class="spread-sub2">от ' + fmtNum(g.min_per_base, 2) + ' до ' + fmtNum(g.max_per_base, 2) + ' ₽/' + escapeHtml(g.per_base_label) + '</div>' +
+            '</li>';
+        }).join('')
+      : '<li class="struct-empty">Нет групп с несколькими марками.</li>';
+
+    const changes = summary.top_changes || [];
+    const changesHtml = changes.length
+      ? '<ul class="change-list">' + changes.map((ch) =>
+          '<li class="change-row">' +
+          '<div class="change-info"><strong>' + escapeHtml(ch.name) + '</strong><span class="spread-sub">' + escapeHtml(ch.group_name) + ' · ' + escapeHtml(ch.pack_label) + '</span></div>' +
+          '<div class="change-prices"><span class="price-old">' + fmtMoney(ch.base_price) + '</span> → <strong>' + fmtMoney(ch.price) + '</strong> <span class="spread-sub">(' + fmtNum(ch.per_base_price, 2) + ' ₽/' + escapeHtml(ch.per_base_label) + ')</span></div>' +
+          '<div>' + changeChip(ch.change_percent) + '</div>' +
+          '</li>'
+        ).join('') + '</ul>'
+      : '<div class="empty-state">' + (summary.region
+          ? 'В регионе пока нет одобренных цен для сравнения. Внесите цену на товар в каталоге — после проверки она появится здесь.'
+          : 'Выберите регион в шапке сайта, чтобы сравнить его цены с федеральными. Сейчас показаны федеральные ориентиры.') + '</div>';
+
+    let html = '<div class="an-card card"><div class="stats-grid-inline">' + statsHtml + '</div></div>';
+    html += '<div class="an-card card">' +
+      '<h3 class="an-title">📊 Разброс цен по категориям</h3>' +
+      '<p class="hint an-hint">Средний разброс — насколько в среднем различаются цены между марками внутри групп категории. «Изменение к базе» считается по товарам, для которых есть одобренные цены региона.</p>' +
+      '<div class="table-wrap"><table class="an-table"><thead><tr><th>Категория</th><th class="num">Товаров</th><th class="num">Групп</th><th class="num">Средний разброс</th><th class="num">Изменение к базе</th></tr></thead><tbody>' + categoriesHtml + '</tbody></table></div>' +
+      '</div>';
+    html += '<div class="an-grid">' +
+      '<div class="an-card card">' +
+      '<h3 class="an-title">🏆 Где марки сильнее всего различаются по цене</h3>' +
+      '<p class="hint an-hint">Топ-10 групп: разница между самой выгодной и самой дорогой маркой в пересчёте на кг / л / шт.</p>' +
+      '<ul class="spread-list">' + spreadHtml + '</ul>' +
+      '</div>' +
+      '<div class="an-card card">' +
+      '<h3 class="an-title">💰 Цены региона против федеральных</h3>' +
+      '<p class="hint an-hint">Товары, по которым цена региона сильнее всего отличается от базового ориентира.</p>' +
+      changesHtml +
+      '</div>' +
+      '</div>';
+    html += '<div class="an-card card">' +
+      '<div class="an-card-head">' +
+      '<h3 class="an-title">🔎 Сравнение марок в группе</h3>' +
+      '<select id="analytics-group-select" class="analytics-group-select" aria-label="Товарная группа"></select>' +
+      '</div>' +
+      '<div id="analytics-group"><p class="hint">Загружаем…</p></div>' +
+      '</div>';
+
+    $('analytics-content').innerHTML = html;
+  }
+
+  function populateAnalyticsGroupSelect(summary) {
+    const select = $('analytics-group-select');
+    if (!select) return;
+    select.innerHTML = '';
+    const groups = [];
+    for (const cat of catalog.categories) {
+      const options = cat.groups.filter((g) => g.id != null);
+      if (!options.length) continue;
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = cat.name;
+      for (const group of options) {
+        const option = el('option', '', group.name);
+        option.value = String(group.id);
+        optgroup.appendChild(option);
+        groups.push(group.id);
+      }
+      select.appendChild(optgroup);
+    }
+    if (!groups.length) {
+      analyticsGroupId = null;
+      return;
+    }
+    const topGroupId = summary.top_spread_groups[0] ? summary.top_spread_groups[0].group_id : null;
+    if (analyticsGroupId == null || !groups.includes(analyticsGroupId)) {
+      analyticsGroupId = topGroupId != null && groups.includes(topGroupId) ? topGroupId : groups[0];
+    }
+    select.value = String(analyticsGroupId);
+  }
+
+  async function loadGroupAnalytics() {
+    const container = $('analytics-group');
+    if (!container || analyticsGroupId == null) return;
+    container.innerHTML = '<p class="hint">Загружаем…</p>';
+    try {
+      const params = new URLSearchParams();
+      if (selectedRegion) params.set('region_id', String(selectedRegion.id));
+      const qs = params.toString();
+      const data = await apiJson('/api/analytics/groups/' + analyticsGroupId + (qs ? '?' + qs : ''));
+      renderGroupAnalytics(data);
+    } catch (err) {
+      container.innerHTML = '<div class="empty-state">Не удалось загрузить данные группы: ' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  function renderGroupAnalytics(data) {
+    const container = $('analytics-group');
+    if (!container) return;
+    const st = data.stats;
+    const chips = [
+      ['Мин', fmtNum(st.min_per_base, 2) + ' ₽/' + st.per_base_label],
+      ['Макс', fmtNum(st.max_per_base, 2) + ' ₽/' + st.per_base_label],
+      ['Среднее', fmtNum(st.avg_per_base, 2) + ' ₽/' + st.per_base_label],
+      ['Медиана', fmtNum(st.median_per_base, 2) + ' ₽/' + st.per_base_label],
+      ['Разброс', fmtNum(st.spread_percent, 1) + '%'],
+      ['Выгоднее', st.cheapest_brand || '—'],
+    ].map(([label, value]) => '<div class="mini-stat"><span>' + label + '</span><strong>' + escapeHtml(value) + '</strong></div>').join('');
+
+    const rows = data.items.map((item) =>
+      '<tr' + (item.id === st.cheapest_item_id && st.count > 1 ? ' class="best-row"' : '') + '>' +
+      '<td><strong>' + escapeHtml(item.brand) + '</strong>' + (item.id === st.cheapest_item_id && st.count > 1 ? ' <span class="badge-best">выгоднее</span>' : '') + '</td>' +
+      '<td>' + escapeHtml(item.pack_label) + '</td>' +
+      '<td class="num">' + fmtMoney(item.price) + '</td>' +
+      '<td class="num"><strong>' + fmtNum(item.per_base_price, 2) + ' ₽/' + escapeHtml(item.per_base_label) + '</strong>' +
+        (item.per100_price != null ? '<span class="cat-per100"> · ' + fmtNum(item.per100_price, 2) + ' ₽ / ' + escapeHtml(item.per100_label) + '</span>' : '') + '</td>' +
+      '<td>' + (item.price_source === 'user' ? '<span class="badge-region">цена региона</span>' : '<span class="badge-base">ориентир</span>') + '</td>' +
+      '<td class="num">' + (item.price_source === 'user' ? changeChip(item.change_percent) : '—') + '</td>' +
+      '</tr>'
+    ).join('');
+
+    container.innerHTML = '<div class="mini-stats">' + chips + '</div>' +
+      '<div class="table-wrap"><table class="an-table"><thead><tr><th>Марка</th><th>Упаковка</th><th class="num">Цена</th><th class="num">За единицу</th><th>Источник</th><th class="num">К базе</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
   // ------------------------------------------------------------------ //
@@ -1009,6 +1624,7 @@
     $('btn-close-library').addEventListener('click', closeLibrary);
     $('btn-close-library-2').addEventListener('click', closeLibrary);
     $('btn-add-ingredient').addEventListener('click', addIngredient);
+    $('btn-sync-prices').addEventListener('click', syncPricesFromCatalog);
     $('library-search').addEventListener('input', (e) => {
       libraryQuery = e.target.value;
       renderLibrary();
@@ -1035,6 +1651,42 @@
       if (e.key === 'Enter') $('custom-brand').focus();
     });
 
+    // Внести цену
+    $('btn-close-price').addEventListener('click', closePriceModal);
+    $('btn-price-cancel').addEventListener('click', closePriceModal);
+    $('btn-price-submit').addEventListener('click', submitPrice);
+    $('price-value').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submitPrice();
+    });
+
+    // Регион и город
+    $('region-select').addEventListener('change', onRegionChange);
+    $('city-input').addEventListener('input', onCityInput);
+    $('city-input').addEventListener('change', onCityChange);
+
+    // Вкладки и аналитика
+    $('tab-calc').addEventListener('click', () => setActiveView('calc'));
+    $('tab-analytics').addEventListener('click', () => setActiveView('analytics'));
+    $('btn-analytics-refresh').addEventListener('click', () => {
+      if (activeView === 'analytics') loadAnalytics();
+    });
+    $('analytics-content').addEventListener('change', (e) => {
+      if (e.target && e.target.id === 'analytics-group-select') {
+        analyticsGroupId = Number(e.target.value);
+        loadGroupAnalytics();
+      }
+    });
+    $('analytics-content').addEventListener('click', (e) => {
+      const btn = e.target.closest('.link-btn[data-group-id]');
+      if (!btn) return;
+      analyticsGroupId = Number(btn.dataset.groupId);
+      const select = $('analytics-group-select');
+      if (select) select.value = String(analyticsGroupId);
+      loadGroupAnalytics();
+      const section = $('analytics-group');
+      if (section && section.scrollIntoView) section.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
     // Модальные окна: клик по фону и Escape
     $('library-modal').addEventListener('click', (e) => {
       if (e.target === $('library-modal')) closeLibrary();
@@ -1045,8 +1697,12 @@
     $('custom-modal').addEventListener('click', (e) => {
       if (e.target === $('custom-modal')) closeCustomModal();
     });
+    $('price-modal').addEventListener('click', (e) => {
+      if (e.target === $('price-modal')) closePriceModal();
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (!$('price-modal').classList.contains('hidden')) { closePriceModal(); return; }
       if (!$('custom-modal').classList.contains('hidden')) { closeCustomModal(); return; }
       if (!$('catalog-modal').classList.contains('hidden')) { closeCatalog(); return; }
       if (!$('library-modal').classList.contains('hidden')) closeLibrary();
@@ -1115,9 +1771,29 @@
     });
   }
 
+  async function initBackend() {
+    apiMode = await detectBackend();
+    if (!apiMode) return;
+    try {
+      const data = await apiJson('/api/regions');
+      regions = data.regions || [];
+    } catch (err) {
+      console.warn('Не удалось загрузить регионы:', err);
+      apiMode = false;
+      return;
+    }
+    $('region-bar').classList.remove('hidden');
+    $('tab-analytics').classList.remove('hidden');
+    $('btn-sync-prices').classList.remove('hidden');
+    restoreRegionPrefs();
+    updateRegionStatus();
+    await loadCatalogFromApi();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     populateCategorySelects();
     bindEvents();
     renderEditor();
+    initBackend();
   });
 })();

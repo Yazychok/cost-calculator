@@ -17,6 +17,7 @@ class Settings:
     frontend_dir: str | None = str(ROOT_DIR)
     auto_approve: bool = False
     cors_origins: tuple[str, ...] = ("*",)
+    docs_enabled: bool = True
 
 
 def load_settings() -> Settings:
@@ -37,4 +38,5 @@ def load_settings() -> Settings:
         cors_origins=tuple(
             origin.strip() for origin in os.getenv("CORS_ORIGINS", "*").split(",") if origin.strip()
         ) or ("*",),
+        docs_enabled=os.getenv("DOCS_ENABLED", "1").strip().lower() in ("1", "true", "yes"),
     )

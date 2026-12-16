@@ -427,3 +427,50 @@ def test_frontend_served_and_backend_hidden(tmp_path):
         assert client.get("/.gitignore").status_code == 404
         assert client.get("/README.md").status_code == 404
         assert client.get("/no-such-file.js").status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Админка и Swagger
+# --------------------------------------------------------------------------- #
+
+
+def test_admin_stats_and_admin_page(client: TestClient, admin_headers: dict):
+    # без токена и с неверным токеном статистика недоступна
+    assert client.get("/api/admin/stats").status_code == 401
+    assert client.get("/api/admin/stats", headers={"X-Admin-Token": "wrong"}).status_code == 401
+
+    stats = client.get("/api/admin/stats", headers=admin_headers).json()
+    assert stats["observations"] == {"pending": 0, "approved": 0, "rejected": 0, "total": 0}
+    assert stats["regions_total"] == 89
+    assert stats["items_total"] == 310
+    assert stats["groups_total"] == 100
+    assert stats["regions_with_data"] == 0
+
+    item = _milk_item(client, "Простоквашино")
+    obs = _submit(client, item_id=item["id"], price=85, region_id=1)
+    stats = client.get("/api/admin/stats", headers=admin_headers).json()
+    assert stats["observations"]["pending"] == 1
+    assert stats["observations"]["total"] == 1
+
+    assert client.post(f"/api/admin/observations/{obs['id']}/approve", headers=admin_headers).status_code == 200
+    stats = client.get("/api/admin/stats", headers=admin_headers).json()
+    assert stats["observations"]["pending"] == 0
+    assert stats["observations"]["approved"] == 1
+    assert stats["observations"]["total"] == 1
+    assert stats["regions_with_data"] == 1
+
+    # страница администратора отдаётся даже без фронтенда и не требует Swagger
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert "Модерация цен" in page.text
+    assert "/api/admin/observations" in page.text
+    assert client.get("/admin/").status_code == 200
+
+
+def test_docs_can_be_disabled(tmp_path):
+    app = create_app(make_settings(str(tmp_path / "nodocs.db"), docs_enabled=False))
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+        assert client.get("/redoc").status_code == 404

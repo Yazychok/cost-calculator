@@ -63,6 +63,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     seeded_regions = db.seed_regions(settings.regions_json)
     seeded_items = db.seed_catalog(settings.catalog_json)
 
+    docs_kwargs: dict = {}
+    if not settings.docs_enabled:
+        docs_kwargs = {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
     app = FastAPI(
         title="Калькулятор себестоимости API",
         version=VERSION,
@@ -70,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Локальный бэкенд калькулятора себестоимости: каталог товаров России, "
             "регионы и города, наблюдения цен с модерацией, аналитика по категориям и маркам."
         ),
+        **docs_kwargs,
     )
     app.state.db = db
     app.state.settings = settings
@@ -206,6 +211,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Администрирование / модерация
     # ------------------------------------------------------------------ #
 
+    @app.get("/api/admin/stats", tags=["admin"], summary="Сводка для админки (нужен X-Admin-Token)")
+    def admin_stats(
+        db: Database = Depends(get_db),
+        _: None = Depends(require_admin),
+    ) -> dict:
+        counts = db.counts()
+        return {
+            "observations": db.observations_by_status(),
+            "regions_with_data": db.count_regions_with_approved(),
+            "regions_total": counts["regions"],
+            "items_total": counts["catalog_items"],
+            "groups_total": counts["catalog_groups"],
+        }
+
     @app.get("/api/admin/observations", tags=["admin"], summary="Список наблюдений (нужен X-Admin-Token)")
     def admin_list_observations(
         status_filter: str | None = Query(
@@ -234,6 +253,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: None = Depends(require_admin),
     ) -> dict:
         return _review_observation(db, observation_id, "rejected")
+
+    # ------------------------------------------------------------------ #
+    # Страница администратора (простая модерация без Swagger)
+    # ------------------------------------------------------------------ #
+
+    admin_page_path = Path(__file__).resolve().parent.parent / "admin" / "index.html"
+
+    @app.get("/admin", include_in_schema=False)
+    @app.get("/admin/", include_in_schema=False)
+    def admin_page() -> FileResponse:
+        if not admin_page_path.is_file():
+            raise HTTPException(status_code=404, detail="Страница администратора не найдена")
+        return FileResponse(admin_page_path, media_type="text/html; charset=utf-8")
 
     # ------------------------------------------------------------------ #
     # Раздача фронтенда (только файлы из корня проекта, backend скрыт)

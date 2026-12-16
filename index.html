@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Калькулятор себестоимости и цены для кондитеров, поваров и небольших кухонь: каталог товаров России по маркам, ингредиенты, рецепт, расходы, работа и наценка.">
+  <meta name="description" content="Калькулятор себестоимости и цены для кондитеров, поваров и небольших кухонь: каталог товаров России по маркам, ингредиенты, рецепт, расходы, работа и наценка, аналитика цен по регионам.">
   <title>Калькулятор себестоимости — для кондитеров и небольших кухонь</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -28,7 +28,22 @@
     </div>
   </header>
 
-  <main class="layout">
+  <div id="region-bar" class="region-bar no-print hidden">
+    <div class="region-bar-inner">
+      <span class="region-bar-label">📍 Регион цен</span>
+      <select id="region-select" aria-label="Регион цен"></select>
+      <input id="city-input" type="search" list="city-list" placeholder="Сначала выберите регион" autocomplete="off" aria-label="Город" disabled>
+      <datalist id="city-list"></datalist>
+      <span id="region-status" class="region-status"></span>
+    </div>
+  </div>
+
+  <nav class="view-tabs no-print" aria-label="Разделы">
+    <button id="tab-calc" class="view-tab active" type="button">🧮 Калькулятор</button>
+    <button id="tab-analytics" class="view-tab hidden" type="button">📊 Аналитика цен</button>
+  </nav>
+
+  <main id="calc-view" class="layout">
     <div class="print-only print-head">
       <h1 id="print-title">Расчёт себестоимости</h1>
       <p id="print-date"></p>
@@ -147,6 +162,17 @@
     </aside>
   </main>
 
+  <section id="analytics-view" class="analytics-view hidden">
+    <div class="analytics-head">
+      <div>
+        <h2>📊 Аналитика цен</h2>
+        <p id="analytics-region-label" class="analytics-region-label"></p>
+      </div>
+      <button id="btn-analytics-refresh" class="btn btn-ghost no-print" type="button">🔄 Обновить</button>
+    </div>
+    <div id="analytics-content"></div>
+  </section>
+
   <footer class="footer no-print">
     <p>Данные хранятся только в вашем браузере и никуда не отправляются. Сделайте резервную копию кнопкой «⬇ Экспорт».</p>
   </footer>
@@ -166,6 +192,7 @@
       <div class="library-actions">
         <button id="btn-open-catalog" type="button" class="btn btn-primary">🛒 Каталог товаров России</button>
         <button id="btn-open-custom" type="button" class="btn btn-soft">➕ Добавить свой товар</button>
+        <button id="btn-sync-prices" type="button" class="btn btn-ghost hidden" title="Обновить цены ингредиентов из каталога с учётом выбранного региона">🔄 Обновить цены из каталога</button>
       </div>
 
       <label class="field library-search-wrap">
@@ -198,8 +225,9 @@
         <button id="btn-close-catalog" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
       </div>
       <p class="hint">
-        Цены ориентировочные (средние по России, <span id="catalog-updated">декабрь 2026</span>) — проверяйте и меняйте под свой магазин.
+        Базовые цены ориентировочные (средние по России, <span id="catalog-updated">декабрь 2026</span>) — проверяйте и меняйте под свой магазин.
         Для каждой марки автоматически считается цена за кг, л или шт, а самая выгодная по единице позиция в группе отмечена значком «выгоднее».
+        <span id="catalog-geo" class="catalog-geo"></span>
       </p>
 
       <div class="catalog-controls">
@@ -270,6 +298,60 @@
       <div class="modal-actions">
         <button id="btn-custom-cancel" type="button" class="btn btn-ghost">Отмена</button>
         <button id="btn-custom-save" type="button" class="btn btn-primary">Добавить в справочник</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: внести цену -->
+  <div id="price-modal" class="modal-backdrop top hidden no-print" role="presentation">
+    <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="price-title">
+      <div class="modal-head">
+        <h2 id="price-title">💰 Внести цену</h2>
+        <button id="btn-close-price" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
+      </div>
+      <div id="price-product" class="price-product"></div>
+      <p class="hint">Укажите, сколько стоит эта упаковка в магазине. Цена попадёт в базу после проверки модератором и станет доступна другим пользователям.</p>
+
+      <div class="form-grid">
+        <div class="field span-2">
+          <span>Где вы видели цену</span>
+          <div id="price-geo" class="price-geo"></div>
+        </div>
+        <label class="field span-2">
+          <span>Магазин / сеть</span>
+          <input id="price-store" type="text" list="store-list" placeholder="Например, Магнит" maxlength="120" autocomplete="off">
+          <datalist id="store-list">
+            <option value="Магнит"></option>
+            <option value="Пятёрочка"></option>
+            <option value="Перекрёсток"></option>
+            <option value="Лента"></option>
+            <option value="ВкусВилл"></option>
+            <option value="Ашан"></option>
+            <option value="Метро"></option>
+            <option value="Дикси"></option>
+            <option value="Верный"></option>
+            <option value="О'Кей"></option>
+            <option value="Ярче!"></option>
+            <option value="Светофор"></option>
+            <option value="Fix Price"></option>
+            <option value="Рынок / опт"></option>
+          </datalist>
+        </label>
+        <label class="field span-2">
+          <span>Цена за упаковку, ₽ *</span>
+          <input id="price-value" type="number" min="0" step="any" inputmode="decimal" placeholder="0">
+        </label>
+        <label class="field span-2">
+          <span>Комментарий (необязательно)</span>
+          <input id="price-note" type="text" placeholder="Например, по акции" maxlength="300" autocomplete="off">
+        </label>
+      </div>
+
+      <div id="price-error" class="custom-error hidden" role="alert"></div>
+
+      <div class="modal-actions">
+        <button id="btn-price-cancel" type="button" class="btn btn-ghost">Отмена</button>
+        <button id="btn-price-submit" type="button" class="btn btn-primary">Отправить цену</button>
       </div>
     </div>
   </div>
