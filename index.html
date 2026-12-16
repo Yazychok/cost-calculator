@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Калькулятор себестоимости и цены для кондитеров, поваров и небольших кухонь: ингредиенты, рецепт, расходы, работа и наценка.">
+  <title>Калькулятор себестоимости — для кондитеров и небольших кухонь</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <header class="topbar no-print">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">🧮</div>
+      <div>
+        <h1>Калькулятор себестоимости</h1>
+        <p>для кондитеров, поваров и небольших кухонь</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-print" type="button" class="btn btn-ghost" title="Распечатать расчёт">🖨 Печать</button>
+      <button id="btn-export" type="button" class="btn btn-ghost" title="Скачать резервную копию в файл">⬇ Экспорт</button>
+      <label class="btn btn-ghost" title="Загрузить данные из файла резервной копии">
+        ⬆ Импорт
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+      </label>
+      <button id="btn-reset-demo" type="button" class="btn btn-ghost" title="Сбросить все данные и загрузить примеры">↺ Пример</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div class="print-only print-head">
+      <h1 id="print-title">Расчёт себестоимости</h1>
+      <p id="print-date"></p>
+    </div>
+
+    <section class="editor">
+
+      <div class="card recipe-bar">
+        <div class="select-row">
+          <label class="field grow">
+            <span>Рецепт</span>
+            <select id="recipe-select" aria-label="Выбор рецепта"></select>
+          </label>
+          <button id="btn-new-recipe" type="button" class="btn btn-primary no-print">＋ Новый</button>
+          <button id="btn-dup-recipe" type="button" class="btn btn-ghost no-print" title="Дублировать рецепт">⧉ Дублировать</button>
+          <button id="btn-del-recipe" type="button" class="btn btn-ghost danger no-print" title="Удалить рецепт">🗑</button>
+        </div>
+        <div class="grid-3">
+          <label class="field">
+            <span>Название изделия</span>
+            <input id="recipe-name" type="text" placeholder="Например, торт «Наполеон»" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Выход (порций / шт / кг)</span>
+            <input id="recipe-yield" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Единица выхода</span>
+            <input id="recipe-yield-unit" type="text" placeholder="шт" autocomplete="off">
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>🧾 Ингредиенты</h2>
+          <button id="btn-open-library" type="button" class="btn btn-ghost no-print">📚 Справочник</button>
+        </div>
+
+        <div class="items-head no-print" aria-hidden="true">
+          <span>Ингредиент</span>
+          <span>Количество</span>
+          <span class="right">Стоимость</span>
+          <span class="right">Доля</span>
+          <span></span>
+        </div>
+        <div id="items-list" class="items-list"></div>
+
+        <button id="btn-add-item" type="button" class="btn btn-soft no-print">＋ Добавить ингредиент</button>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>💸 Расходы, работа и наценка</h2>
+        </div>
+
+        <div class="grid-4">
+          <label class="field">
+            <span>Упаковка, ₽</span>
+            <input id="ex-packaging" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Электричество и прочее, ₽</span>
+            <input id="ex-utilities" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Доставка, ₽</span>
+            <input id="ex-delivery" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Прочие расходы, ₽</span>
+            <input id="ex-other" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+        </div>
+
+        <div class="grid-4">
+          <label class="field">
+            <span>Работа, часов</span>
+            <input id="ex-labor-hours" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Ставка за час, ₽</span>
+            <input id="ex-hourly-rate" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Брак и потери, %</span>
+            <input id="ex-waste" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Наценка, %</span>
+            <input id="ex-markup" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+        </div>
+
+        <div class="grid-3">
+          <label class="field">
+            <span>Округление цены</span>
+            <select id="ex-round">
+              <option value="0">Без округления</option>
+              <option value="1">До 1 ₽</option>
+              <option value="5">До 5 ₽</option>
+              <option value="10">До 10 ₽</option>
+              <option value="50">До 50 ₽</option>
+              <option value="100">До 100 ₽</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+    </section>
+
+    <aside class="result-col">
+      <div class="card result-card">
+        <div id="result" aria-live="polite"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer no-print">
+    <p>Данные хранятся только в вашем браузере и никуда не отправляются. Сделайте резервную копию кнопкой «⬇ Экспорт».</p>
+  </footer>
+
+  <div id="library-modal" class="modal-backdrop hidden no-print" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="library-title">
+      <div class="modal-head">
+        <h2 id="library-title">📚 Справочник ингредиентов</h2>
+        <button id="btn-close-library" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
+      </div>
+      <p class="hint">
+        Цена указывается за упаковку (например, 210 ₽ за пачку масла 180 г).
+        Калькулятор сам посчитает стоимость за грамм, миллилитр или штуку.
+      </p>
+
+      <div class="lib-head" aria-hidden="true">
+        <span>Название</span>
+        <span>Цена за упаковку, ₽</span>
+        <span>В упаковке</span>
+        <span>Ед.</span>
+        <span>За единицу</span>
+        <span></span>
+      </div>
+      <div id="library-list" class="library-list"></div>
+
+      <div class="modal-actions">
+        <button id="btn-add-ingredient" type="button" class="btn btn-soft">＋ Добавить ингредиент</button>
+        <button id="btn-close-library-2" type="button" class="btn btn-primary">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="calc.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
