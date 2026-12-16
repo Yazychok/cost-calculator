@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Калькулятор себестоимости и цены для кондитеров, поваров и небольших кухонь: ингредиенты, рецепт, расходы, работа и наценка.">
+  <meta name="description" content="Калькулятор себестоимости и цены для кондитеров, поваров и небольших кухонь: каталог товаров России по маркам, ингредиенты, рецепт, расходы, работа и наценка.">
   <title>Калькулятор себестоимости — для кондитеров и небольших кухонь</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -151,16 +151,27 @@
     <p>Данные хранятся только в вашем браузере и никуда не отправляются. Сделайте резервную копию кнопкой «⬇ Экспорт».</p>
   </footer>
 
+  <!-- Модальное окно: мой справочник -->
   <div id="library-modal" class="modal-backdrop hidden no-print" role="presentation">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="library-title">
       <div class="modal-head">
-        <h2 id="library-title">📚 Справочник ингредиентов</h2>
+        <h2 id="library-title">📚 Мой справочник ингредиентов</h2>
         <button id="btn-close-library" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
       </div>
       <p class="hint">
-        Цена указывается за упаковку (например, 210 ₽ за пачку масла 180 г).
-        Калькулятор сам посчитает стоимость за грамм, миллилитр или штуку.
+        Здесь товары, которые вы используете в рецептах. Цена указывается за упаковку (например, 210 ₽ за пачку масла 180 г) —
+        калькулятор сам посчитает стоимость за грамм, миллилитр или штуку. Цены из каталога ориентировочные: правьте их под свой магазин.
       </p>
+
+      <div class="library-actions">
+        <button id="btn-open-catalog" type="button" class="btn btn-primary">🛒 Каталог товаров России</button>
+        <button id="btn-open-custom" type="button" class="btn btn-soft">➕ Добавить свой товар</button>
+      </div>
+
+      <label class="field library-search-wrap">
+        <span>Поиск по моим ингредиентам</span>
+        <input id="library-search" type="search" placeholder="Например, молоко или сыр" autocomplete="off">
+      </label>
 
       <div class="lib-head" aria-hidden="true">
         <span>Название</span>
@@ -173,13 +184,100 @@
       <div id="library-list" class="library-list"></div>
 
       <div class="modal-actions">
-        <button id="btn-add-ingredient" type="button" class="btn btn-soft">＋ Добавить ингредиент</button>
+        <button id="btn-add-ingredient" type="button" class="btn btn-soft">＋ Добавить ингредиент вручную</button>
         <button id="btn-close-library-2" type="button" class="btn btn-primary">Готово</button>
       </div>
     </div>
   </div>
 
+  <!-- Модальное окно: каталог товаров -->
+  <div id="catalog-modal" class="modal-backdrop top hidden no-print" role="presentation">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="catalog-title">
+      <div class="modal-head">
+        <h2 id="catalog-title">🛒 Каталог товаров России</h2>
+        <button id="btn-close-catalog" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
+      </div>
+      <p class="hint">
+        Цены ориентировочные (средние по России, <span id="catalog-updated">декабрь 2026</span>) — проверяйте и меняйте под свой магазин.
+        Для каждой марки автоматически считается цена за кг, л или шт, а самая выгодная по единице позиция в группе отмечена значком «выгоднее».
+      </p>
+
+      <div class="catalog-controls">
+        <input id="catalog-search" type="search" placeholder="Поиск: молоко, сыр, простоквашино, шоколад…" autocomplete="off" aria-label="Поиск по каталогу">
+        <select id="catalog-category" aria-label="Категория товаров"></select>
+      </div>
+
+      <div id="catalog-list" class="catalog-list"></div>
+
+      <div class="modal-actions">
+        <span id="catalog-count" class="hint catalog-count"></span>
+        <div class="modal-actions-right">
+          <button id="btn-catalog-custom" type="button" class="btn btn-soft">➕ Нет товара? Добавить свой</button>
+          <button id="btn-close-catalog-2" type="button" class="btn btn-primary">Готово</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: свой товар -->
+  <div id="custom-modal" class="modal-backdrop top hidden no-print" role="presentation">
+    <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="custom-title">
+      <div class="modal-head">
+        <h2 id="custom-title">➕ Добавить свой товар</h2>
+        <button id="btn-close-custom" type="button" class="icon-btn" title="Закрыть" aria-label="Закрыть">✕</button>
+      </div>
+      <p class="hint">
+        Товара нет в каталоге? Добавьте то, что покупаете сами: наименование, цену и количество в упаковке
+        в граммах, килограммах, миллилитрах, литрах или штуках.
+      </p>
+
+      <div class="form-grid">
+        <label class="field span-2">
+          <span>Наименование *</span>
+          <input id="custom-name" type="text" placeholder="Например, молоко овсяное" autocomplete="off" maxlength="80">
+        </label>
+        <label class="field span-2">
+          <span>Марка / бренд (необязательно)</span>
+          <input id="custom-brand" type="text" placeholder="Например, Nemoloko" autocomplete="off" maxlength="50">
+        </label>
+        <label class="field span-2">
+          <span>Категория</span>
+          <select id="custom-category"></select>
+        </label>
+        <label class="field span-2">
+          <span>Цена за упаковку, ₽ *</span>
+          <input id="custom-price" type="number" min="0" step="any" inputmode="decimal" placeholder="0">
+        </label>
+        <label class="field span-2">
+          <span>Количество в упаковке *</span>
+          <input id="custom-amount" type="number" min="0" step="any" inputmode="decimal" placeholder="1">
+        </label>
+        <label class="field span-2">
+          <span>Единица измерения</span>
+          <select id="custom-unit">
+            <option value="g">граммы (г)</option>
+            <option value="kg">килограммы (кг)</option>
+            <option value="ml">миллилитры (мл)</option>
+            <option value="l">литры (л)</option>
+            <option value="pcs">штуки (шт)</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="custom-preview" class="custom-preview">Цена за единицу: —</div>
+      <div id="custom-error" class="custom-error hidden" role="alert"></div>
+
+      <div class="modal-actions">
+        <button id="btn-custom-cancel" type="button" class="btn btn-ghost">Отмена</button>
+        <button id="btn-custom-save" type="button" class="btn btn-primary">Добавить в справочник</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
   <script src="calc.js"></script>
+  <script src="catalog.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

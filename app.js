@@ -1,11 +1,30 @@
 (function () {
   'use strict';
 
-  const { calcRecipe, ingredientUnitCost, nonNegative } = window.CostCalc;
-  const STORAGE_KEY = 'cost-calculator-v1';
+  const {
+    calcRecipe,
+    ingredientUnitCost,
+    nonNegative,
+    normalizeUnit,
+    compatibleUnits,
+    unitLabel,
+    perBasePrice,
+    per100Price,
+    perBaseLabel,
+    per100Label,
+  } = window.CostCalc;
 
-  const UNIT_LABELS = { g: 'г', ml: 'мл', pcs: 'шт' };
-  const UNIT_OPTIONS = [['g', 'г'], ['ml', 'мл'], ['pcs', 'шт']];
+  const STORAGE_KEY = 'cost-calculator-v1';
+  const catalog = window.PRODUCT_CATALOG || { updated: '', categories: [] };
+
+  const UNIT_OPTIONS = [
+    ['g', 'г'],
+    ['kg', 'кг'],
+    ['ml', 'мл'],
+    ['l', 'л'],
+    ['pcs', 'шт'],
+  ];
+  const ALL_UNITS = UNIT_OPTIONS.map(([value]) => value);
   const PALETTE = ['#b4532a', '#d98a3d', '#2f7d5c', '#4f7cac', '#8c6bb1', '#c2536b', '#7a8b3a', '#9c8577'];
 
   const moneyFmt = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -42,8 +61,28 @@
     }[ch]));
   }
 
-  function unitLabel(unit) {
-    return UNIT_LABELS[unit] || 'г';
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function plural(n, one, few, many) {
+    const n10 = n % 10;
+    const n100 = n % 100;
+    if (n10 === 1 && n100 !== 11) return one;
+    if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return few;
+    return many;
+  }
+
+  let toastTimer = null;
+  function showToast(text) {
+    const node = $('toast');
+    node.textContent = text;
+    node.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => node.classList.add('hidden'), 2600);
   }
 
   // ------------------------------------------------------------------ //
@@ -72,16 +111,16 @@
         yieldCount: 1,
         yieldUnit: 'шт',
         items: [
-          { ingredientId: 'ing-flour', amount: 180 },
-          { ingredientId: 'ing-sugar', amount: 220 },
-          { ingredientId: 'ing-egg', amount: 4 },
-          { ingredientId: 'ing-butter', amount: 120 },
-          { ingredientId: 'ing-cream', amount: 300 },
-          { ingredientId: 'ing-condensed', amount: 200 },
-          { ingredientId: 'ing-chocolate', amount: 150 },
-          { ingredientId: 'ing-peanut', amount: 120 },
-          { ingredientId: 'ing-cocoa', amount: 30 },
-          { ingredientId: 'ing-box', amount: 1 },
+          { ingredientId: 'ing-flour', amount: 180, unit: 'g' },
+          { ingredientId: 'ing-sugar', amount: 220, unit: 'g' },
+          { ingredientId: 'ing-egg', amount: 4, unit: 'pcs' },
+          { ingredientId: 'ing-butter', amount: 120, unit: 'g' },
+          { ingredientId: 'ing-cream', amount: 300, unit: 'ml' },
+          { ingredientId: 'ing-condensed', amount: 200, unit: 'g' },
+          { ingredientId: 'ing-chocolate', amount: 150, unit: 'g' },
+          { ingredientId: 'ing-peanut', amount: 120, unit: 'g' },
+          { ingredientId: 'ing-cocoa', amount: 30, unit: 'g' },
+          { ingredientId: 'ing-box', amount: 1, unit: 'pcs' },
         ],
         extraCosts: { packaging: 0, utilities: 70, delivery: 0, other: 0, laborHours: 2, hourlyRate: 350 },
         wastePercent: 4,
@@ -94,11 +133,11 @@
         yieldCount: 12,
         yieldUnit: 'шт',
         items: [
-          { ingredientId: 'ing-flour', amount: 200 },
-          { ingredientId: 'ing-sugar', amount: 150 },
-          { ingredientId: 'ing-egg', amount: 2 },
-          { ingredientId: 'ing-butter', amount: 100 },
-          { ingredientId: 'ing-cream', amount: 100 },
+          { ingredientId: 'ing-flour', amount: 200, unit: 'g' },
+          { ingredientId: 'ing-sugar', amount: 150, unit: 'g' },
+          { ingredientId: 'ing-egg', amount: 2, unit: 'pcs' },
+          { ingredientId: 'ing-butter', amount: 100, unit: 'g' },
+          { ingredientId: 'ing-cream', amount: 100, unit: 'ml' },
         ],
         extraCosts: { packaging: 120, utilities: 50, delivery: 0, other: 0, laborHours: 1.5, hourlyRate: 350 },
         wastePercent: 3,
@@ -107,7 +146,7 @@
       },
     ];
 
-    return { version: 1, ingredients, recipes, activeRecipeId: recipes[0].id };
+    return { version: 2, ingredients, recipes, activeRecipeId: recipes[0].id };
   }
 
   function sanitizeState(raw) {
@@ -116,13 +155,21 @@
 
     const ingredients = raw.ingredients
       .filter((i) => i && typeof i === 'object' && i.id)
-      .map((i) => ({
-        id: String(i.id),
-        name: String(i.name == null ? '' : i.name),
-        price: nonNegative(i.price),
-        packAmount: nonNegative(i.packAmount),
-        unit: UNIT_LABELS[i.unit] ? i.unit : 'g',
-      }));
+      .map((i) => {
+        const unit = ALL_UNITS.includes(i.unit) ? i.unit : 'g';
+        const ingredient = {
+          id: String(i.id),
+          name: String(i.name == null ? '' : i.name),
+          price: nonNegative(i.price),
+          packAmount: nonNegative(i.packAmount),
+          unit: unit,
+        };
+        if (i.brand) ingredient.brand = String(i.brand);
+        if (i.category) ingredient.category = String(i.category);
+        if (i.catalogId) ingredient.catalogId = String(i.catalogId);
+        if (i.source) ingredient.source = String(i.source);
+        return ingredient;
+      });
 
     const recipes = raw.recipes
       .filter((r) => r && typeof r === 'object' && r.id)
@@ -134,7 +181,11 @@
         items: Array.isArray(r.items)
           ? r.items
               .filter((it) => it && typeof it === 'object')
-              .map((it) => ({ ingredientId: String(it.ingredientId == null ? '' : it.ingredientId), amount: nonNegative(it.amount) }))
+              .map((it) => ({
+                ingredientId: String(it.ingredientId == null ? '' : it.ingredientId),
+                amount: nonNegative(it.amount),
+                unit: ALL_UNITS.includes(it.unit) ? it.unit : '',
+              }))
           : [],
         extraCosts: {
           packaging: nonNegative(r.extraCosts && r.extraCosts.packaging),
@@ -155,7 +206,7 @@
       ? String(raw.activeRecipeId)
       : recipes[0].id;
 
-    return { version: 1, ingredients, recipes, activeRecipeId };
+    return { version: 2, ingredients, recipes, activeRecipeId };
   }
 
   function loadState() {
@@ -180,6 +231,7 @@
   }
 
   let state = loadState();
+  let libraryQuery = '';
 
   function recipe() {
     return state.recipes.find((r) => r.id === state.activeRecipeId) || state.recipes[0];
@@ -245,12 +297,13 @@
     list.innerHTML = '';
 
     if (!r.items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = state.ingredients.length
-        ? 'В рецепте пока нет ингредиентов. Нажмите «＋ Добавить ингредиент».'
-        : 'Сначала добавьте ингредиенты в справочник (кнопка «📚 Справочник»), затем вернитесь сюда.';
-      list.appendChild(empty);
+      list.appendChild(el(
+        'div',
+        'empty-state',
+        state.ingredients.length
+          ? 'В рецепте пока нет ингредиентов. Нажмите «＋ Добавить ингредиент».'
+          : 'Сначала добавьте товары в справочник (кнопка «📚 Справочник» → каталог или свой товар), затем вернитесь сюда.'
+      ));
       return;
     }
 
@@ -259,8 +312,7 @@
     );
 
     r.items.forEach((item, index) => {
-      const row = document.createElement('div');
-      row.className = 'item-row';
+      const row = el('div', 'item-row');
       row.dataset.index = String(index);
 
       const select = document.createElement('select');
@@ -279,12 +331,13 @@
       select.value = state.ingredients.some((i) => i.id === item.ingredientId) ? item.ingredientId : '';
       select.addEventListener('change', () => {
         item.ingredientId = select.value;
+        const ing = state.ingredients.find((i) => i.id === item.ingredientId);
+        item.unit = ing ? normalizeUnit(ing.unit) : '';
         saveState();
         refreshDerived();
       });
 
-      const amountWrap = document.createElement('div');
-      amountWrap.className = 'amount-wrap';
+      const amountWrap = el('div', 'amount-wrap');
       const amount = document.createElement('input');
       amount.type = 'number';
       amount.min = '0';
@@ -298,23 +351,25 @@
         saveState();
         refreshDerived();
       });
-      const unit = document.createElement('span');
-      unit.className = 'unit-label';
-      amountWrap.append(amount, unit);
 
-      const cost = document.createElement('div');
-      cost.className = 'item-cost';
+      const unitSelect = document.createElement('select');
+      unitSelect.className = 'item-unit';
+      unitSelect.setAttribute('aria-label', 'Единица измерения');
+      unitSelect.addEventListener('change', () => {
+        item.unit = unitSelect.value;
+        saveState();
+        refreshDerived();
+      });
+      amountWrap.append(amount, unitSelect);
 
-      const share = document.createElement('div');
-      share.className = 'item-share';
+      const cost = el('div', 'item-cost');
+      const share = el('div', 'item-share');
       share.title = 'Доля в полной себестоимости';
 
-      const remove = document.createElement('button');
+      const remove = el('button', 'icon-btn item-remove', '✕');
       remove.type = 'button';
-      remove.className = 'icon-btn item-remove';
       remove.title = 'Убрать ингредиент';
       remove.setAttribute('aria-label', 'Убрать ингредиент');
-      remove.textContent = '✕';
       remove.addEventListener('click', () => {
         r.items.splice(index, 1);
         saveState();
@@ -332,8 +387,24 @@
     rows.forEach((row, index) => {
       const item = result.items[index];
       if (!item) return;
-      row.querySelector('.unit-label').textContent = item.ingredient ? unitLabel(item.ingredient.unit) : '—';
-      row.querySelector('.item-cost').textContent = item.ingredient ? fmtMoney(item.cost) : '—';
+      const ing = item.ingredient;
+      const unitSelect = row.querySelector('.item-unit');
+      const allowed = ing ? compatibleUnits(normalizeUnit(ing.unit)) : ['g', 'kg'];
+      const signature = allowed.join(',');
+      if (unitSelect.dataset.options !== signature) {
+        unitSelect.innerHTML = '';
+        for (const u of allowed) {
+          const option = document.createElement('option');
+          option.value = u;
+          option.textContent = unitLabel(u);
+          unitSelect.appendChild(option);
+        }
+        unitSelect.dataset.options = signature;
+      }
+      unitSelect.disabled = !ing;
+      unitSelect.value = item.unit;
+
+      row.querySelector('.item-cost').textContent = ing ? fmtMoney(item.cost) : '—';
       const shareEl = row.querySelector('.item-share');
       shareEl.textContent = item.cost > 0 && result.totalCost > 0
         ? fmtPercent(item.cost / result.totalCost * 100)
@@ -409,7 +480,7 @@
   // ------------------------------------------------------------------ //
 
   function addItem() {
-    recipe().items.push({ ingredientId: '', amount: '' });
+    recipe().items.push({ ingredientId: '', amount: '', unit: '' });
     saveState();
     renderItems();
     refreshDerived();
@@ -462,14 +533,14 @@
   }
 
   // ------------------------------------------------------------------ //
-  // Справочник ингредиентов (модальное окно)
+  // Мой справочник ингредиентов
   // ------------------------------------------------------------------ //
 
   function openLibrary() {
+    libraryQuery = '';
+    $('library-search').value = '';
     $('library-modal').classList.remove('hidden');
     renderLibrary();
-    const nameInputs = $('library-list').querySelectorAll('.lib-name');
-    if (nameInputs.length) nameInputs[0].focus();
   }
 
   function closeLibrary() {
@@ -480,11 +551,16 @@
   }
 
   function addIngredient() {
-    state.ingredients.push({ id: uid('ing'), name: '', price: 0, packAmount: 1000, unit: 'g' });
+    state.ingredients.push({ id: uid('ing'), name: '', price: 0, packAmount: 1000, unit: 'g', source: 'custom' });
+    libraryQuery = '';
+    $('library-search').value = '';
     saveState();
     renderLibrary();
     const inputs = $('library-list').querySelectorAll('.lib-name');
-    if (inputs.length) inputs[inputs.length - 1].focus();
+    if (inputs.length) {
+      inputs[inputs.length - 1].focus();
+      $('library-list').lastElementChild.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function removeIngredient(id) {
@@ -501,6 +577,7 @@
     renderLibrary();
     renderItems();
     refreshDerived();
+    if (!$('catalog-modal').classList.contains('hidden')) renderCatalog();
   }
 
   function renderLibrary() {
@@ -508,16 +585,22 @@
     list.innerHTML = '';
 
     if (!state.ingredients.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = 'Справочник пуст. Добавьте первый ингредиент.';
-      list.appendChild(empty);
+      list.appendChild(el('div', 'empty-state', 'Справочник пуст. Откройте «🛒 Каталог товаров России» или нажмите «＋ Добавить свой товар».'));
       return;
     }
 
-    for (const ing of state.ingredients) {
-      const row = document.createElement('div');
-      row.className = 'lib-row';
+    const query = libraryQuery.trim().toLowerCase();
+    const visible = query
+      ? state.ingredients.filter((i) => (i.name || '').toLowerCase().includes(query))
+      : state.ingredients;
+
+    if (!visible.length) {
+      list.appendChild(el('div', 'empty-state', 'Ничего не найдено по запросу «' + libraryQuery.trim() + '».'));
+      return;
+    }
+
+    for (const ing of visible) {
+      const row = el('div', 'lib-row');
 
       const name = document.createElement('input');
       name.type = 'text';
@@ -526,6 +609,7 @@
       name.value = ing.name;
       name.autocomplete = 'off';
       name.setAttribute('aria-label', 'Название ингредиента');
+      if (ing.category) name.title = 'Категория: ' + ing.category + (ing.source === 'catalog' ? ' · из каталога' : '');
 
       const price = document.createElement('input');
       price.type = 'number';
@@ -560,8 +644,7 @@
       }
       unit.value = ing.unit;
 
-      const per = document.createElement('span');
-      per.className = 'lib-per';
+      const per = el('span', 'lib-per');
       const updatePer = () => {
         per.textContent = '= ' + fmtNum(ingredientUnitCost(ing), 4) + ' ₽/' + unitLabel(ing.unit);
       };
@@ -591,17 +674,269 @@
         refreshDerived();
       });
 
-      const del = document.createElement('button');
+      const del = el('button', 'icon-btn', '🗑');
       del.type = 'button';
-      del.className = 'icon-btn';
       del.title = 'Удалить ингредиент';
       del.setAttribute('aria-label', 'Удалить ингредиент');
-      del.textContent = '🗑';
       del.addEventListener('click', () => removeIngredient(ing.id));
 
       row.append(name, price, pack, unit, per, del);
       list.appendChild(row);
     }
+  }
+
+  // ------------------------------------------------------------------ //
+  // Каталог товаров России
+  // ------------------------------------------------------------------ //
+
+  function populateCategorySelects() {
+    const catalogSelect = $('catalog-category');
+    catalogSelect.innerHTML = '';
+    const all = el('option', '', 'Все категории (' + catalog.categories.length + ')');
+    all.value = 'all';
+    catalogSelect.appendChild(all);
+    for (const category of catalog.categories) {
+      const option = el('option', '', category.name);
+      option.value = category.id;
+      catalogSelect.appendChild(option);
+    }
+
+    const customSelect = $('custom-category');
+    customSelect.innerHTML = '';
+    for (const category of catalog.categories) {
+      const option = el('option', '', category.name);
+      option.value = category.id;
+      customSelect.appendChild(option);
+    }
+    const other = el('option', '', 'Другое');
+    other.value = 'other';
+    customSelect.appendChild(other);
+
+    $('catalog-updated').textContent = catalog.updated || 'декабрь 2026';
+  }
+
+  function openCatalog() {
+    $('catalog-modal').classList.remove('hidden');
+    $('catalog-search').value = '';
+    $('catalog-category').value = 'all';
+    renderCatalog();
+  }
+
+  function closeCatalog() {
+    $('catalog-modal').classList.add('hidden');
+    saveState();
+    renderLibrary();
+    refreshDerived();
+  }
+
+  function addFromCatalog(product) {
+    if (state.ingredients.some((i) => i.catalogId === product.id)) return;
+    state.ingredients.push({
+      id: uid('ing'),
+      name: product.name,
+      price: product.price,
+      packAmount: product.amount,
+      unit: product.unit,
+      brand: product.brand,
+      category: product.categoryName,
+      catalogId: product.id,
+      source: 'catalog',
+    });
+    saveState();
+    showToast('«' + product.name + '» — добавлен в справочник');
+    if (!$('library-modal').classList.contains('hidden')) renderLibrary();
+    refreshDerived();
+  }
+
+  function buildCatalogRow(rowData, best) {
+    const p = rowData.p;
+    const isBest = best !== null && Math.abs(rowData.base - best) < 0.005;
+    const row = el('div', 'cat-row' + (isBest ? ' best' : ''));
+
+    const nameCell = el('div', 'cat-cell cat-cell-name');
+    nameCell.appendChild(el('span', 'cat-brand', p.brand));
+    if (isBest) nameCell.appendChild(el('span', 'badge-best', 'выгоднее'));
+
+    const packCell = el('div', 'cat-cell cat-cell-pack', p.packLabel);
+    const priceCell = el('div', 'cat-cell cat-cell-price', fmtMoney(p.price));
+
+    const unitCell = el('div', 'cat-cell cat-cell-unit');
+    unitCell.appendChild(el('strong', '', fmtNum(rowData.base, 2) + ' ₽/' + perBaseLabel(p.unit)));
+    if (rowData.per100 != null) {
+      unitCell.appendChild(el('span', 'cat-per100', fmtNum(rowData.per100, 2) + ' ₽ / ' + per100Label(p.unit)));
+    }
+
+    const btn = el('button', 'btn btn-sm', '');
+    btn.type = 'button';
+    const setAdded = (flag) => {
+      btn.disabled = flag;
+      btn.textContent = flag ? '✓ В справочнике' : '＋ В справочник';
+      btn.className = 'btn btn-sm ' + (flag ? 'btn-added' : 'btn-soft');
+    };
+    setAdded(state.ingredients.some((i) => i.catalogId === p.id));
+    btn.addEventListener('click', () => {
+      if (state.ingredients.some((i) => i.catalogId === p.id)) {
+        setAdded(true);
+        return;
+      }
+      addFromCatalog(p);
+      setAdded(true);
+    });
+
+    row.append(nameCell, packCell, priceCell, unitCell, btn);
+    return row;
+  }
+
+  function renderCatalog() {
+    const list = $('catalog-list');
+    list.innerHTML = '';
+
+    const query = ($('catalog-search').value || '').trim().toLowerCase();
+    const categoryId = $('catalog-category').value || 'all';
+    let shownProducts = 0;
+    let shownGroups = 0;
+
+    const colhead = el('div', 'cat-colhead');
+    for (const title of ['Марка / товар', 'Упаковка', 'Цена', 'За единицу', '']) {
+      colhead.appendChild(el('span', '', title));
+    }
+    list.appendChild(colhead);
+
+    for (const category of catalog.categories) {
+      if (categoryId !== 'all' && category.id !== categoryId) continue;
+
+      const groupNodes = [];
+      for (const group of category.groups) {
+        const products = group.products.filter((p) => {
+          if (!query) return true;
+          return (p.group + ' ' + p.brand + ' ' + category.name).toLowerCase().includes(query);
+        });
+        if (!products.length) continue;
+
+        const rows = products
+          .map((p) => ({ p: p, base: perBasePrice(p), per100: per100Price(p) }))
+          .sort((a, b) => a.base - b.base);
+        const minBase = rows[0].base;
+        const maxBase = rows[rows.length - 1].base;
+        const hasBest = rows.length > 1 && maxBase - minBase > 0.005;
+        const best = hasBest ? minBase : null;
+
+        const groupNode = el('div', 'cat-group');
+        const head = el('div', 'cat-group-head');
+        head.appendChild(el('h4', '', group.name));
+        const meta = el('span', 'cat-group-meta');
+        meta.textContent = rows.length + ' ' + plural(rows.length, 'марка', 'марки', 'марок') +
+          ' · от ' + fmtNum(minBase, 2) + ' ₽/' + perBaseLabel(rows[0].p.unit);
+        head.appendChild(meta);
+        groupNode.appendChild(head);
+        for (const rowData of rows) groupNode.appendChild(buildCatalogRow(rowData, best));
+
+        groupNodes.push(groupNode);
+        shownProducts += rows.length;
+        shownGroups += 1;
+      }
+
+      if (!groupNodes.length) continue;
+      const section = el('section', 'cat-block');
+      section.appendChild(el('h3', 'cat-title', category.name));
+      for (const node of groupNodes) section.appendChild(node);
+      list.appendChild(section);
+    }
+
+    if (!shownProducts) {
+      list.appendChild(el(
+        'div',
+        'empty-state',
+        'Ничего не найдено. Измените запрос или категорию — или добавьте свой товар кнопкой «➕ Нет товара? Добавить свой».'
+      ));
+    }
+
+    $('catalog-count').textContent = 'Найдено товаров: ' + shownProducts + ' · групп: ' + shownGroups;
+  }
+
+  // ------------------------------------------------------------------ //
+  // Свой товар (модальное окно)
+  // ------------------------------------------------------------------ //
+
+  function openCustomModal() {
+    $('custom-name').value = '';
+    $('custom-brand').value = '';
+    $('custom-price').value = '';
+    $('custom-amount').value = '';
+    $('custom-unit').value = 'g';
+    $('custom-category').value = catalog.categories.length ? catalog.categories[0].id : 'other';
+    $('custom-error').classList.add('hidden');
+    $('custom-modal').classList.remove('hidden');
+    updateCustomPreview();
+    $('custom-name').focus();
+  }
+
+  function closeCustomModal() {
+    $('custom-modal').classList.add('hidden');
+    renderLibrary();
+    refreshDerived();
+    if (!$('catalog-modal').classList.contains('hidden')) renderCatalog();
+  }
+
+  function updateCustomPreview() {
+    const preview = $('custom-preview');
+    const price = nonNegative($('custom-price').value);
+    const amount = nonNegative($('custom-amount').value);
+    const unit = normalizeUnit($('custom-unit').value, 'g');
+    if (!(price > 0) || !(amount > 0)) {
+      preview.textContent = 'Цена за единицу: —';
+      return;
+    }
+    const temp = { price: price, packAmount: amount, unit: unit };
+    const parts = ['Цена за единицу: ' + fmtNum(ingredientUnitCost(temp), 2) + ' ₽/' + unitLabel(unit)];
+    // для кг, л и шт цена за единицу упаковки уже совпадает с ценой за кг/л/шт — не дублируем
+    if (perBaseLabel(unit) !== unitLabel(unit)) {
+      parts.push(fmtNum(perBasePrice(temp), 2) + ' ₽/' + perBaseLabel(unit));
+    }
+    const per100 = per100Price(temp);
+    if (per100 != null) {
+      parts.push(fmtNum(per100, 2) + ' ₽ за ' + per100Label(unit));
+    }
+    preview.textContent = parts.join(' · ');
+  }
+
+  function saveCustomProduct() {
+    const name = $('custom-name').value.trim();
+    const brand = $('custom-brand').value.trim();
+    const categoryId = $('custom-category').value;
+    const price = nonNegative($('custom-price').value);
+    const amount = nonNegative($('custom-amount').value);
+    const unit = normalizeUnit($('custom-unit').value, 'g');
+    const errorEl = $('custom-error');
+
+    let error = '';
+    if (name.length < 2) error = 'Укажите наименование товара (минимум 2 символа).';
+    else if (!(price > 0)) error = 'Укажите цену за упаковку больше нуля.';
+    else if (!(amount > 0)) error = 'Укажите количество в упаковке больше нуля.';
+    if (error) {
+      errorEl.textContent = error;
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    errorEl.classList.add('hidden');
+
+    const fullName = brand ? name + ' «' + brand + '»' : name;
+    const category = catalog.categories.find((c) => c.id === categoryId);
+    state.ingredients.push({
+      id: uid('ing'),
+      name: fullName,
+      price: price,
+      packAmount: amount,
+      unit: unit,
+      brand: brand,
+      category: category ? category.name : 'Другое',
+      source: 'custom',
+    });
+    saveState();
+    libraryQuery = '';
+    $('library-search').value = '';
+    closeCustomModal();
+    showToast('«' + fullName + '» — добавлен в справочник');
   }
 
   // ------------------------------------------------------------------ //
@@ -632,7 +967,9 @@
         state = data;
         saveState();
         renderEditor();
-        alert('Данные из файла загружены.');
+        if (!$('library-modal').classList.contains('hidden')) renderLibrary();
+        if (!$('catalog-modal').classList.contains('hidden')) renderCatalog();
+        showToast('Данные из файла загружены');
       } catch (err) {
         alert('Не удалось прочитать файл: это не резервная копия калькулятора.');
       } finally {
@@ -648,6 +985,7 @@
     saveState();
     renderEditor();
     if (!$('library-modal').classList.contains('hidden')) renderLibrary();
+    if (!$('catalog-modal').classList.contains('hidden')) renderCatalog();
   }
 
   // ------------------------------------------------------------------ //
@@ -665,22 +1003,62 @@
     $('btn-dup-recipe').addEventListener('click', duplicateRecipe);
     $('btn-del-recipe').addEventListener('click', deleteRecipe);
     $('btn-add-item').addEventListener('click', addItem);
+
+    // Мой справочник
     $('btn-open-library').addEventListener('click', openLibrary);
     $('btn-close-library').addEventListener('click', closeLibrary);
     $('btn-close-library-2').addEventListener('click', closeLibrary);
     $('btn-add-ingredient').addEventListener('click', addIngredient);
+    $('library-search').addEventListener('input', (e) => {
+      libraryQuery = e.target.value;
+      renderLibrary();
+    });
+
+    // Каталог
+    $('btn-open-catalog').addEventListener('click', openCatalog);
+    $('btn-close-catalog').addEventListener('click', closeCatalog);
+    $('btn-close-catalog-2').addEventListener('click', closeCatalog);
+    $('catalog-search').addEventListener('input', renderCatalog);
+    $('catalog-category').addEventListener('change', renderCatalog);
+    $('btn-catalog-custom').addEventListener('click', openCustomModal);
+
+    // Свой товар
+    $('btn-open-custom').addEventListener('click', openCustomModal);
+    $('btn-close-custom').addEventListener('click', closeCustomModal);
+    $('btn-custom-cancel').addEventListener('click', closeCustomModal);
+    $('btn-custom-save').addEventListener('click', saveCustomProduct);
+    for (const id of ['custom-price', 'custom-amount', 'custom-unit']) {
+      $(id).addEventListener('input', updateCustomPreview);
+      $(id).addEventListener('change', updateCustomPreview);
+    }
+    $('custom-name').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') $('custom-brand').focus();
+    });
+
+    // Модальные окна: клик по фону и Escape
+    $('library-modal').addEventListener('click', (e) => {
+      if (e.target === $('library-modal')) closeLibrary();
+    });
+    $('catalog-modal').addEventListener('click', (e) => {
+      if (e.target === $('catalog-modal')) closeCatalog();
+    });
+    $('custom-modal').addEventListener('click', (e) => {
+      if (e.target === $('custom-modal')) closeCustomModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('custom-modal').classList.contains('hidden')) { closeCustomModal(); return; }
+      if (!$('catalog-modal').classList.contains('hidden')) { closeCatalog(); return; }
+      if (!$('library-modal').classList.contains('hidden')) closeLibrary();
+    });
+
+    // Верхняя панель
     $('btn-print').addEventListener('click', () => window.print());
     $('btn-export').addEventListener('click', exportJson);
     $('import-file').addEventListener('change', importJson);
     $('btn-reset-demo').addEventListener('click', resetDemo);
 
-    $('library-modal').addEventListener('click', (e) => {
-      if (e.target === $('library-modal')) closeLibrary();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !$('library-modal').classList.contains('hidden')) closeLibrary();
-    });
-
+    // Поля рецепта
     $('recipe-name').addEventListener('input', (e) => {
       const r = recipe();
       r.name = e.target.value;
@@ -738,6 +1116,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    populateCategorySelects();
     bindEvents();
     renderEditor();
   });
